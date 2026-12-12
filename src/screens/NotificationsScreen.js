@@ -4,7 +4,7 @@ import { View, Text, Image, TouchableOpacity, StyleSheet, FlatList, ActivityIndi
 import { Swipeable } from "react-native-gesture-handler";
 import {
   Trash2, UserPlus, UserCheck, Film, PartyPopper, Gift, ListVideo, Bell,
-  Heart, MessageCircle, Sparkles, Users, Swords, Vote,
+  Heart, MessageCircle, Sparkles, Users, Swords, Vote, Shuffle,
 } from "lucide-react-native";
 import { useAppTheme } from "../context/ThemeContext";
 import { useAuth } from "../context/AuthContext";
@@ -16,6 +16,7 @@ import ScreenHeader from "../components/ScreenHeader";
 const SHARED_ITEM_TYPES = ["social_post_like", "social_comment", "social_reaction", "social_poll_vote", "friend_quiz_shared"];
 const FRIEND_BATTLE_TYPES = ["friend_battle_invite", "friend_battle_turn", "friend_battle_result"];
 const WATCHLIST_TYPES = ["watchlist_collaborator_added", "watchlist_item_added"];
+const RANDOM_DUEL_TYPES = ["random_duel_result", "random_duel_chat_offer", "random_duel_invite_played"];
 
 // Salon: bildirim türleri renk renk değil; hepsi altın, yalnızca reddedilen davet sönük.
 const GOLD = "#c9a44c";
@@ -55,6 +56,10 @@ function notificationText(n) {
     case "friend_quiz_shared": return `${p.by?.name}, "Arkadaşını Tanıyor musun?" oyununda seni %${p.percent} tahmin etti 🎮`;
     case "friend_battle_invite": return `${p.from?.name || "Bir arkadaşın"} seni Friend Battle'a çağırdı 🎮`;
     case "duel_invite": return translateUI("{0} seni düelloya çağırıyor", { 0: p.from?.name || translateUI("Bir arkadaşın") });
+    case "random_duel_result": return translateUI("Rastgele düellon sonuçlandı: biriyle %{0} uyum çıktınız", { 0: p.percent ?? 0 });
+    case "random_duel_chat_offer": return translateUI("Biriyle %{0} uyum çıktınız, sohbet etmek ister misin?", { 0: p.percent ?? 0 });
+    case "random_duel_chat_open": return translateUI("İkiniz de kabul ettiniz: {0} ile sohbet açıldı", { 0: p.with?.name || translateUI("düello eşin") });
+    case "random_duel_invite_played": return translateUI("{0} düello davetini oynadı: %{1} uyum", { 0: p.by?.name || translateUI("Arkadaşın"), 1: p.percent ?? 0 });
     case "group_invite": return translateUI("{0} seni grup düellosuna çağırıyor", { 0: p.from?.name || translateUI("Bir arkadaşın") });
     case "duel_title_ready": return translateUI("İstediğin {0} artık düelloda, soru havuzu hazır", { 0: p.title || translateUI("yapım") });
     case "league_overtaken": return translateUI("{0} seni haftalık ligde geçti", { 0: p.by?.name || translateUI("Bir arkadaşın") });
@@ -89,6 +94,10 @@ function notificationMeta(n) {
     case "friend_quiz_shared": return { person: p.by, icon: Users, color: GOLD };
     case "friend_battle_invite": return { person: p.from, icon: Swords, color: GOLD };
     case "duel_invite": return { person: p.from, icon: Swords, color: GOLD };
+    case "random_duel_result":
+    case "random_duel_chat_offer": return { person: null, icon: Shuffle, color: GOLD };
+    case "random_duel_chat_open": return { person: p.with, icon: MessageCircle, color: GOLD };
+    case "random_duel_invite_played": return { person: p.by, icon: Shuffle, color: GOLD };
     case "group_invite": return { person: p.from, icon: Users, color: GOLD };
     case "duel_title_ready": return { person: null, icon: Swords, color: GOLD };
     case "league_overtaken": return { person: p.by, icon: Swords, color: GOLD };
@@ -150,6 +159,8 @@ export default function NotificationsScreen({ navigation }) {
     else if (n.type === "party_link_joined" && p.session_id) navigation.navigate("MatchParty", { sessionId: p.session_id });
     else if (WATCHLIST_TYPES.includes(n.type) && p.watchlistId) navigation.navigate("WatchlistDetail", { watchlistId: p.watchlistId });
     else if (n.type === "duel_invite" && p.duel_id) navigation.navigate("QuizDuel", { duelId: p.duel_id, invite: true });
+    else if (RANDOM_DUEL_TYPES.includes(n.type) && p.matchId) navigation.navigate("RandomDuel", { matchId: String(p.matchId) });
+    else if (n.type === "random_duel_chat_open" && p.chatId) navigation.navigate("ProfileChat", { chatId: p.chatId, friendId: p.with?.id, friendName: p.with?.name });
     else if (n.type === "group_invite" && p.group_id) navigation.navigate("QuizGroup", { groupId: p.group_id });
     else if (n.type === "duel_title_ready" || n.type === "league_overtaken") navigation.navigate("QuizDuel");
     else if (n.type === "duel_rematch_due" && p.from?.id) navigation.navigate("QuizDuelHistory", { friend: p.from });

@@ -16,7 +16,9 @@ const REASONS = [
   "Diğer",
 ];
 
-export default function ReportUserModal({ userId, userName, onClose }) {
+// onSubmit: kimliği istemcide olmayan kişiler için (rastgele düello eşleşmesi) şikâyeti başka bir uca
+// gönderir; context: şikâyetin geldiği yer ("chat", "profile"), admin panelinde görünüyor.
+export default function ReportUserModal({ userId, userName, onClose, onSubmit, context, contextId, title }) {
   const { c } = useAppTheme();
   const { auth } = useAuth();
   const styles = makeStyles(c);
@@ -29,7 +31,8 @@ export default function ReportUserModal({ userId, userName, onClose }) {
     if (!reason) return;
     setLoading(true);
     try {
-      await api.reportUser(auth.token, userId, reason, details);
+      if (onSubmit) await onSubmit(reason, details);
+      else await api.reportUser(auth.token, userId, reason, details, context, contextId);
       setDone(true);
     } catch (e) {
       // sessizce geç, kullanıcıyı yine de teşekkür ekranına götürelim ki tekrar tekrar denemesin
@@ -45,7 +48,7 @@ export default function ReportUserModal({ userId, userName, onClose }) {
           <TouchableWithoutFeedback onPress={() => {}}>
             <DismissableSheet onClose={onClose} style={styles.sheet} handleOnly>
           <View style={styles.header}>
-            <Text style={styles.title}>{userName}{translateUI(" Kişisini Şikayet Et")}</Text>
+            <Text style={styles.title}>{title || <>{userName}{translateUI(" Kişisini Şikayet Et")}</>}</Text>
             <TouchableOpacity onPress={onClose}><X size={20} color={c.text} /></TouchableOpacity>
           </View>
 
