@@ -56,10 +56,10 @@ function notificationText(n) {
     case "friend_quiz_shared": return `${p.by?.name}, "Arkadaşını Tanıyor musun?" oyununda seni %${p.percent} tahmin etti 🎮`;
     case "friend_battle_invite": return `${p.from?.name || "Bir arkadaşın"} seni Friend Battle'a çağırdı 🎮`;
     case "duel_invite": return translateUI("{0} seni düelloya çağırıyor", { 0: p.from?.name || translateUI("Bir arkadaşın") });
-    case "random_duel_result": return translateUI("Rastgele düellon sonuçlandı: biriyle %{0} uyum çıktınız", { 0: p.percent ?? 0 });
-    case "random_duel_chat_offer": return translateUI("Biriyle %{0} uyum çıktınız, sohbet etmek ister misin?", { 0: p.percent ?? 0 });
-    case "random_duel_chat_open": return translateUI("İkiniz de kabul ettiniz: {0} ile sohbet açıldı", { 0: p.with?.name || translateUI("düello eşin") });
-    case "random_duel_invite_played": return translateUI("{0} düello davetini oynadı: %{1} uyum", { 0: p.by?.name || translateUI("Arkadaşın"), 1: p.percent ?? 0 });
+    case "random_duel_result": return translateUI("Rastgele düellon sonuçlandı: {0} düellonda biri seninle yarıştı ({1}–{2})", { 0: p.title || "", 1: p.you ?? 0, 2: p.them ?? 0 });
+    case "random_duel_chat_offer": return translateUI("Biriyle {0} düellosu yaptınız ({1}–{2}). Sohbet etmek ister misin?", { 0: p.title || "", 1: p.you ?? 0, 2: p.them ?? 0 });
+    case "random_duel_chat_open": return translateUI("İkiniz de kabul ettiniz: {0} ile sohbet açıldı", { 0: p.with?.name || translateUI("düello rakibin") });
+    case "random_duel_invite_played": return translateUI("{0} düello davetini oynadı: {1} düellosunda {2}–{3}", { 0: p.by?.name || translateUI("Arkadaşın"), 1: p.title || "", 2: p.you ?? 0, 3: p.them ?? 0 });
     case "group_invite": return translateUI("{0} seni grup düellosuna çağırıyor", { 0: p.from?.name || translateUI("Bir arkadaşın") });
     case "duel_title_ready": return translateUI("İstediğin {0} artık düelloda, soru havuzu hazır", { 0: p.title || translateUI("yapım") });
     case "league_overtaken": return translateUI("{0} seni haftalık ligde geçti", { 0: p.by?.name || translateUI("Bir arkadaşın") });
