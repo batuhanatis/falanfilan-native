@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Image, ScrollView, Animated, Easing, AccessibilityInfo } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { FONTS } from "../theme/fonts";
-import { ChevronLeft, Swords, Users, EyeOff, Quote, RotateCcw, ArrowRight, Check, X, Sparkles, Share2, Trophy, LockKeyhole, Wand2, Puzzle, CalendarDays, Crown, Heart, ListPlus, MonitorPlay } from "lucide-react-native";
+import { ChevronLeft, Swords, Users, EyeOff, Quote, RotateCcw, ArrowRight, Check, X, Sparkles, Share2, Trophy, LockKeyhole, Wand2, Puzzle, CalendarDays, Crown, Heart, ListPlus, MonitorPlay, Shuffle } from "lucide-react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAppTheme } from "../context/ThemeContext";
 import { useAuth } from "../context/AuthContext";
@@ -12,6 +12,7 @@ import { api } from "../api/client";
 import ListPickerModal from "../components/ListPickerModal";
 import { hapticLight, hapticSelection, hapticSuccess } from "../utils/haptics";
 import { duelApi } from "../api/duels";
+import { randomDuelApi } from "../api/randomDuel";
 import { avatarOr } from "../utils/avatar";
 import RetryImage from "../components/RetryImage";
 import ShareCardModal from "../components/ShareCardModal";
@@ -106,6 +107,14 @@ export default function PellixPlayScreen({ navigation, route }) {
     return navigation.addListener("focus", load);
   }, [navigation, auth.token]);
   const duelOpen = (duelMeta?.titles || 0) >= 3;
+  // Rastgele düello: sunucu destekliyorsa kart görünür; bekleyen sohbet isteği varsa rozetle.
+  const [randomDuel, setRandomDuel] = useState(null);
+  useEffect(() => {
+    const load = () => randomDuelApi.overview(auth.token).then(setRandomDuel).catch(() => setRandomDuel(null));
+    load();
+    const unsub = navigation?.addListener?.("focus", load);
+    return unsub;
+  }, [auth.token, navigation]);
 
   // Poster Puzzle ayrı bir ekran (DailyPosterPuzzle) ve eskiden bu listede HİÇ yoktu — oyunlara
   // Keşfet'teki sabit girişten gelen kişi günün bulmacasını burada bulamıyordu.
@@ -190,6 +199,20 @@ export default function PellixPlayScreen({ navigation, route }) {
               title={translateUI("Grup Düellosu")}
               sub={translateUI("Arkadaşlarını salona çağır, herkes bir yapım seçsin. 8 soru, tek sıralama, kürsüye kim çıkacak?")}
               onPress={() => navigation.navigate("QuizGroup")}
+            />
+          </>}
+
+          {!!randomDuel && <>
+            <Text style={styles.sectionLabel}>{translateUI("TANIMADIKLARLA")}</Text>
+            <PlayCard
+              styles={styles}
+              c={c}
+              icon={Shuffle}
+              eyebrow={translateUI("EŞZAMANSIZ · SONUÇ ANINDA")}
+              title={translateUI("Rastgele Düello")}
+              badge={randomDuel.pendingOffers > 0 ? translateUI("{0} SOHBET İSTEĞİ", { 0: randomDuel.pendingOffers }) : translateUI("8 KART · UYUM YÜZDESİ")}
+              sub={translateUI("Tanımadığın biriyle aynı 8 kartta \"hangisini seçersin?\" İkiniz de isterseniz sohbet açılır.")}
+              onPress={() => navigation.navigate("RandomDuel")}
             />
           </>}
 

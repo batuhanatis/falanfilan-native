@@ -11,6 +11,7 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, Crown, EyeOff, FileText,
 import { useAppTheme } from "../context/ThemeContext";
 import { useAuth } from "../context/AuthContext";
 import { api, API_BASE } from "../api/client";
+import { randomDuelApi } from "../api/randomDuel";
 
 const APP_VERSION = Constants.expoConfig?.version || "1.0.0";
 // Debug amaçlı — hangi build'in (gömülü mü, yoksa hangi OTA update'i) o an çalıştığını gösteriyor.
@@ -29,6 +30,7 @@ export default function SettingsScreen({ navigation, route }) {
   const [openSection, setOpenSection] = useState(route?.params?.initialSection || null);
   const [privacy, setPrivacy] = useState("everyone");
   const [tastemateVisible, setTastemateVisible] = useState(true);
+  const [randomDuelVisible, setRandomDuelVisible] = useState(null); // null: sunucu desteklemiyor ya da yükleniyor
   const [dislikeCount, setDislikeCount] = useState(0);
   const [premiumStatus, setPremiumStatus] = useState(null);
   const [achievements, setAchievements] = useState(null);
@@ -49,6 +51,7 @@ export default function SettingsScreen({ navigation, route }) {
       setTastemateVisible(me.tastemateVisible !== false);
       setDislikeCount(me.dislikeCount || 0);
     }).catch(() => {});
+    randomDuelApi.overview(auth.token).then((d) => setRandomDuelVisible(d.visible !== false)).catch(() => setRandomDuelVisible(null));
     api.premiumStatus(auth.token).then(setPremiumStatus).catch(() => {});
     api.achievements(auth.token).then(setAchievements).catch(() => {});
   }, [auth.token]);
@@ -60,6 +63,13 @@ export default function SettingsScreen({ navigation, route }) {
       const me = await api.me(auth.token);
       await api.updateMe(auth.token, { name: me.name, username: me.username, bio: me.bio, privacy: next });
     } catch { setPrivacy(previous); Alert.alert("Hata", "Kaydedilemedi, tekrar dene."); }
+  }
+
+  async function toggleRandomDuel() {
+    const next = !randomDuelVisible;
+    setRandomDuelVisible(next);
+    try { await randomDuelApi.setVisible(auth.token, next); }
+    catch { setRandomDuelVisible(!next); }
   }
 
   async function toggleTasteMate() {
@@ -123,6 +133,9 @@ export default function SettingsScreen({ navigation, route }) {
             ))}
           </View>
           <View style={styles.card}><View style={styles.switchRow}><View style={{ flex: 1, paddingRight: 10 }}><Text style={styles.cardTitle}>{translateUI("TasteMate'te Görünür Ol")}</Text><Text style={styles.cardSubtitle}>{translateUI("Kapatırsan yeni insanlarla eşleşme havuzunda görünmezsin.")}</Text></View><Switch value={tastemateVisible} onValueChange={toggleTasteMate} trackColor={{ true: c.accent }} /></View></View>
+          {randomDuelVisible !== null && (
+            <View style={styles.card}><View style={styles.switchRow}><View style={{ flex: 1, paddingRight: 10 }}><Text style={styles.cardTitle}>{translateUI("Tanımadıklarla düelloya açığım")}</Text><Text style={styles.cardSubtitle}>{translateUI("Rastgele düelloda seçimlerin başka oyunculara anonim rakip olur. Kapatırsan rastgele düello oynayamazsın ve kimseyle eşleşmezsin.")}</Text></View><Switch value={randomDuelVisible} onValueChange={toggleRandomDuel} trackColor={{ true: c.accent }} /></View></View>
+          )}
           <ActionCard title={translateUI("Engellenen Kullanıcılar")} subtitle={translateUI("Engellediğin kişileri gör ve yönet.")} onPress={() => navigation.navigate("BlockedUsers")} styles={styles} c={c} />
         </Group>
 
