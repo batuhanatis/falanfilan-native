@@ -1,7 +1,8 @@
 import { API_BASE } from "./client";
 
-// Rastgele düello (sunucu: random-duels.js). Rakip, sohbet açılana kadar anonim: yanıtlarda karşı
-// tarafın kimliği yok, engelle/şikâyet et eşleşme üzerinden çalışıyor.
+// Rastgele düello (sunucu: random-duels.js): yapım seçilir, o yapımda yarışmış gerçek bir oyuncunun
+// kayıtlı yarışına karşı aynı 8 soru. Rakip, sohbet açılana kadar anonim: yanıtlarda karşı tarafın
+// kimliği yok, engelle/şikâyet et eşleşme üzerinden çalışıyor.
 async function request(path, token, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
     method: options.method || "GET",
@@ -26,8 +27,11 @@ const id = (v) => encodeURIComponent(String(v));
 
 export const randomDuelApi = {
   overview: (token) => request("/api/random-duel", token),
-  start: (token) => request("/api/random-duel/start", token, { method: "POST" }),
-  submit: (token, matchId, answers) => request(`/api/random-duel/${id(matchId)}/submit`, token, { method: "POST", body: { answers } }),
+  start: (token, titleId) => request("/api/random-duel/start", token, { method: "POST", body: { titleId } }),
+  // Sıradaki soru: ilk çağrıda sunucuda saat başlar; tekrar çağrılırsa aynı soru ve kalan süre döner.
+  next: (token, matchId) => request(`/api/random-duel/${id(matchId)}/next`, token, { method: "POST" }),
+  // Cevap (süre dolduysa choice null). Puan sunucuda; yanıtta rakibin o sorudaki sonucu da var.
+  answer: (token, matchId, index, choice) => request(`/api/random-duel/${id(matchId)}/answer`, token, { method: "POST", body: { index, choice } }),
   match: (token, matchId) => request(`/api/random-duel/matches/${id(matchId)}`, token),
   chat: (token, matchId, accept) => request(`/api/random-duel/matches/${id(matchId)}/chat`, token, { method: "POST", body: { accept } }),
   block: (token, matchId) => request(`/api/random-duel/matches/${id(matchId)}/block`, token, { method: "POST" }),

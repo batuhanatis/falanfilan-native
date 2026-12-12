@@ -208,10 +208,10 @@ export default function PellixPlayScreen({ navigation, route }) {
               styles={styles}
               c={c}
               icon={Shuffle}
-              eyebrow={translateUI("EŞZAMANSIZ · SONUÇ ANINDA")}
+              eyebrow={translateUI("TANIMADIĞIN BİRİYLE · SONUÇ ANINDA")}
               title={translateUI("Rastgele Düello")}
-              badge={randomDuel.pendingOffers > 0 ? translateUI("{0} SOHBET İSTEĞİ", { 0: randomDuel.pendingOffers }) : translateUI("8 KART · UYUM YÜZDESİ")}
-              sub={translateUI("Tanımadığın biriyle aynı 8 kartta \"hangisini seçersin?\" İkiniz de isterseniz sohbet açılır.")}
+              badge={randomDuel.pendingOffers > 0 ? translateUI("{0} SOHBET İSTEĞİ", { 0: randomDuel.pendingOffers }) : randomDuel.unfinished ? translateUI("YARIM KALAN DÜELLON VAR") : translateUI("BİR YAPIM SEÇ · 8 SORU")}
+              sub={translateUI("Bir dizi ya da film seç, o yapımda yarışmış biriyle aynı 8 soruda kapış. İkiniz de isterseniz sohbet açılır.")}
               onPress={() => navigation.navigate("RandomDuel")}
             />
           </>}

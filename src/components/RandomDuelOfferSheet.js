@@ -10,11 +10,13 @@ import DismissableSheet from "./DismissableSheet";
 // Rastgele düello sohbet teklifi: bildirimden ya da sonuç ekranından açılıyor. Karşı taraf hâlâ anonim;
 // kabul edersen ve o da kabul ettiyse sohbet açılıyor, isimler o zaman görünüyor. "Hayır" sessizce
 // kapatıyor (karşı tarafa ret bildirimi gitmiyor, yalnızca sohbet açılmadı yazıyor).
-// Uyum yüzdesi açılışta iki halkanın birbirine yaklaşmasıyla gösteriliyor (hareketi azalt açıksa sabit).
+// İki halka (sen ve o) açılışta birbirine yaklaşıyor, içlerinde iki skor (hareketi azalt açıksa sabit).
 export default function RandomDuelOfferSheet({ match, busy, onAccept, onDecline, onReport, onClose }) {
   const { c } = useAppTheme();
   const styles = makeStyles(c);
-  const pct = match?.result?.percent ?? null;
+  const you = match?.result?.you ?? 0;
+  const them = match?.result?.them ?? 0;
+  const title = match?.title?.title || "";
   const meet = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -27,8 +29,8 @@ export default function RandomDuelOfferSheet({ match, busy, onAccept, onDecline,
     return () => { alive = false; };
   }, [meet]);
 
-  const left = meet.interpolate({ inputRange: [0, 1], outputRange: [-34, 0] });
-  const right = meet.interpolate({ inputRange: [0, 1], outputRange: [34, 0] });
+  const left = meet.interpolate({ inputRange: [0, 1], outputRange: [-30, 0] });
+  const right = meet.interpolate({ inputRange: [0, 1], outputRange: [30, 0] });
 
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
@@ -40,13 +42,16 @@ export default function RandomDuelOfferSheet({ match, busy, onAccept, onDecline,
               <TouchableOpacity style={styles.close} onPress={onClose} accessibilityRole="button" accessibilityLabel={translateUI("Kapat")}>
                 <X size={18} color={c.dim} />
               </TouchableOpacity>
-              <View style={styles.rings} accessible accessibilityLabel={pct != null ? translateUI("%{0} uyum", { 0: pct }) : undefined}>
-                <Animated.View style={[styles.ring, styles.ringLeft, { transform: [{ translateX: left }] }]} />
-                <Animated.View style={[styles.ring, styles.ringRight, { transform: [{ translateX: right }] }]} />
-                <Text style={styles.pct}>{pct != null ? `%${pct}` : ""}</Text>
+              <View style={styles.rings} accessible accessibilityLabel={translateUI("Sen {0}, rakip {1}", { 0: you, 1: them })}>
+                <Animated.View style={[styles.ring, styles.ringLeft, { transform: [{ translateX: left }] }]}>
+                  <Text style={styles.ringScore}>{you}</Text><Text style={styles.ringWho}>{translateUI("SEN")}</Text>
+                </Animated.View>
+                <Animated.View style={[styles.ring, styles.ringRight, { transform: [{ translateX: right }] }]}>
+                  <Text style={styles.ringScore}>{them}</Text><Text style={styles.ringWho}>{translateUI("RAKİP")}</Text>
+                </Animated.View>
               </View>
               <Text style={styles.eyebrow}>{translateUI("RASTGELE DÜELLO")}</Text>
-              <Text style={styles.title}>{translateUI("Biriyle %{0} uyum çıktınız", { 0: pct ?? 0 })}</Text>
+              <Text style={styles.title}>{translateUI("Biriyle {0} düellosu yaptınız", { 0: title })}</Text>
               <Text style={styles.sub}>{translateUI("Sohbet etmek ister misin? İkiniz de kabul ederseniz sohbet açılır; o zamana kadar adın ve profilin gizli kalır.")}</Text>
 
               <TouchableOpacity style={styles.primary} onPress={onAccept} disabled={busy} accessibilityRole="button">
@@ -74,12 +79,13 @@ function makeStyles(c) {
     overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.55)", justifyContent: "flex-end" },
     sheet: { backgroundColor: c.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: 1, borderColor: SALON.goldLine, paddingHorizontal: 22, paddingTop: 18, paddingBottom: 34, overflow: "hidden", alignItems: "center" },
     close: { position: "absolute", right: 14, top: 14, padding: 6, zIndex: 3 },
-    rings: { width: 150, height: 92, alignItems: "center", justifyContent: "center", marginTop: 6 },
+    rings: { width: 190, height: 92, alignItems: "center", justifyContent: "center", marginTop: 6 },
     // İki halka (sen ve o) birbirine yaklaşıp kesişiyor; kesişim uyumu temsil ediyor.
-    ring: { position: "absolute", top: 9, width: 74, height: 74, borderRadius: 37, borderWidth: 2, borderColor: c.accent, backgroundColor: SALON.goldTint },
-    ringLeft: { left: 20 },
-    ringRight: { right: 20 },
-    pct: { color: c.text, fontFamily: FONTS.marquee, fontSize: 30 },
+    ring: { position: "absolute", top: 4, width: 84, height: 84, borderRadius: 42, borderWidth: 2, borderColor: c.accent, backgroundColor: SALON.goldTint, alignItems: "center", justifyContent: "center" },
+    ringLeft: { left: 14 },
+    ringRight: { right: 14 },
+    ringScore: { color: c.text, fontFamily: FONTS.marquee, fontSize: 24, lineHeight: 26 },
+    ringWho: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 8, letterSpacing: 1 },
     eyebrow: { color: c.accent, fontFamily: FONTS.monoMedium, fontSize: 10, letterSpacing: 1.4, marginTop: 10 },
     title: { color: c.text, fontFamily: FONTS.marquee, fontSize: 28, lineHeight: 31, textAlign: "center", marginTop: 4 },
     sub: { color: c.dim, fontSize: 12.5, lineHeight: 18, textAlign: "center", marginTop: 6, paddingHorizontal: 6 },
