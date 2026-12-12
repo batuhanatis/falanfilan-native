@@ -1002,7 +1002,7 @@ export default function ChatConversationScreen({ route, navigation }) {
       )}
 
       {showReportModal && (
-        <ReportUserModal userId={friendId} userName={friendName} onClose={() => setShowReportModal(false)} />
+        <ReportUserModal userId={friendId} userName={friendName} context="chat" contextId={chatId} onClose={() => setShowReportModal(false)} />
       )}
 
       {/* Android'de KeyboardAvoidingView kapalı ("height" eskiden pencerenin kendi küçülmesiyle

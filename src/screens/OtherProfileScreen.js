@@ -430,7 +430,7 @@ export default function OtherProfileScreen({ route, navigation }) {
         </View>
       )}
 
-      {showReport && <ReportUserModal userId={userId} userName={profile.name} onClose={() => setShowReport(false)} />}
+      {showReport && <ReportUserModal userId={userId} userName={profile.name} context="profile" onClose={() => setShowReport(false)} />}
       {showAvatarLightbox && profile.avatarUrl && (
         <ImageLightbox uri={profile.avatarUrl} onClose={() => setShowAvatarLightbox(false)} />
       )}

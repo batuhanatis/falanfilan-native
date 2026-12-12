@@ -17,6 +17,7 @@ import WeeklyQuestsScreen from "../screens/WeeklyQuestsScreen";
 import PellixPlayScreen from "../screens/PellixPlayScreen";
 import DailyPosterPuzzleScreen from "../screens/DailyPosterPuzzleScreen";
 import FriendBattleScreen from "../screens/FriendBattleScreen";
+import RandomDuelScreen from "../screens/RandomDuelScreen";
 import QuizDuelScreen from "../screens/QuizDuelScreen";
 import QuizDuelHistoryScreen from "../screens/QuizDuelHistoryScreen";
 import QuizDuelRequestScreen from "../screens/QuizDuelRequestScreen";
@@ -65,6 +66,10 @@ export function appStateFromPath(path, options) {
   // Düello sonucu linki: open.pellix.app/u/duello/<imzalı kimlik> ya da pellix://duello → düello ekranı.
   // Profil eşleşmesinden ÖNCE, yoksa "duello" kullanıcı adı sanılır.
   if (/^\/?(?:u\/)?duello(?:[/?]|$)/.test(path)) return { routes: [{ name: "MainTabs" }, { name: "QuizDuel" }] };
+  // Rastgele düello daveti: open.pellix.app/u/rd/<kod> ya da pellix://rd/<kod> → davet edenin seçimlerine
+  // karşı aynı 8 kart. Profil eşleşmesinden ÖNCE, yoksa "rd" kullanıcı adı sanılır.
+  const rdMatch = path.match(/^\/?(?:u\/)?rd\/([A-Za-z0-9]{6,16})/);
+  if (rdMatch) return { routes: [{ name: "MainTabs" }, { name: "RandomDuel", params: { invite: rdMatch[1] } }] };
   const partyAliasMatch = path.match(/^\/?u\/party\/([^/?]+)/);
   if (partyAliasMatch) return { routes: [{ name: "MainTabs" }, { name: "PartyJoin", params: { token: decodeURIComponent(partyAliasMatch[1]) } }] };
   const userMatch = path.match(/^\/?u\/([^/?]+)/);
@@ -118,6 +123,7 @@ export default function RootNavigator() {
         <Stack.Screen name="PellixPlay" component={PellixPlayScreen} options={{ presentation: "card" }} />
         <Stack.Screen name="DailyPosterPuzzle" component={DailyPosterPuzzleScreen} options={{ presentation: "card" }} />
         <Stack.Screen name="FriendBattle" component={FriendBattleScreen} options={{ presentation: "card" }} />
+        <Stack.Screen name="RandomDuel" component={RandomDuelScreen} options={{ presentation: "card" }} />
         <Stack.Screen name="QuizDuel" component={QuizDuelScreen} options={{ presentation: "card", gestureEnabled: false }} />
         <Stack.Screen name="QuizDuelHistory" component={QuizDuelHistoryScreen} options={{ presentation: "card" }} />
         <Stack.Screen name="QuizDuelRequest" component={QuizDuelRequestScreen} options={{ presentation: "card" }} />
