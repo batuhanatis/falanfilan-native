@@ -1,11 +1,11 @@
-import { t as translateUI } from "../i18n/core";
+import { t as translateUI, getLanguage } from "../i18n/core";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   View, Text, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator, Image, Animated, Easing,
   AccessibilityInfo, Alert, Modal, TouchableWithoutFeedback,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Shuffle, MessageCircle, Hourglass, Send, RotateCcw, MoreVertical, Flag, Ban, Check, Clock3, Lock, UserRound, ChevronRight } from "lucide-react-native";
+import { Shuffle, MessageCircle, Hourglass, Send, RotateCcw, MoreVertical, Flag, Ban, Check, X, Clock3, Lock, UserRound, ChevronRight, Ticket, Trophy } from "lucide-react-native";
 import { useAppTheme } from "../context/ThemeContext";
 import { useAuth } from "../context/AuthContext";
 import { useWS } from "../context/WSContext";
@@ -20,15 +20,30 @@ import RandomDuelShareCard, { RD_CARD_HEIGHT } from "../components/RandomDuelSha
 import RandomDuelOfferSheet from "../components/RandomDuelOfferSheet";
 import ReportUserModal from "../components/ReportUserModal";
 import RetryImage from "../components/RetryImage";
+import { Fitil } from "../components/duel/Fitil";
+import { GoldenBanner, pointsLine } from "../components/duel/DuelExtras";
 import { avatarOr } from "../utils/avatar";
-import { hapticLight, hapticSuccess, hapticSelection } from "../utils/haptics";
+import { hapticLight, hapticSuccess, hapticWarning, hapticSelection } from "../utils/haptics";
 
-// Rastgele düello (eşzamansız): tanımadığın biriyle aynı 8 "hangisini seçersin" kartı. Rakip, aynı
-// seti daha önce oynamış gerçek bir kullanıcının kayıtlı cevapları; ikinizin aynı anda çevrimiçi
-// olması gerekmiyor, sonuç anında. Havuz boşsa cevapların havuza girer ve biri seninle eşleşince
-// bildirim gelir. Sohbet ancak ikiniz de kabul ederseniz açılır; o zamana kadar kimlikler gizli.
+// Rastgele düello (eşzamansız): arkadaş düellosundaki bilgi yarışması, tanımadığın biriyle. Soru havuzu
+// olan bir yapım seçersin; o yapımda daha önce yarışmış gerçek bir oyuncunun kayıtlı yarışına karşı aynı
+// 8 soruyu cevaplarsın (soru başına 15 sn, son soru altın). Her cevaptan sonra rakibin o soruda ne yaptığı
+// görünür; sonuç son soruda hemen gelir. Havuz boşsa yarışın havuza girer, biri seninle yarışınca bildirim
+// gelir. Sohbet ancak ikiniz de kabul ederseniz açılır; o zamana kadar kimlikler gizli.
 //
 // Parametreler: matchId (bildirimden), invite (open.pellix.app/u/rd/<kod> linkinden).
+const LEVEL_LABEL = { 1: "KOLAY", 2: "ORTA", 3: "ZOR" };
+const LETTERS = ["A", "B", "C", "D"];
+const REVEAL_MS = 2200;
+const QUESTION_MS = 15000;
+
+function seconds(ms) {
+  if (!Number.isFinite(ms)) return "";
+  const s = (ms / 1000).toFixed(1);
+  return getLanguage() === "en" ? `${s}s` : `${s.replace(".", ",")} sn`;
+}
+const kindLabel = (t) => (t?.series ? "FİLM SERİSİ" : t?.type === "Film" ? "FİLM" : "DİZİ");
+
 export default function RandomDuelScreen({ navigation, route }) {
   const { c } = useAppTheme();
   const { auth } = useAuth();
@@ -36,19 +51,20 @@ export default function RandomDuelScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
   const styles = useMemo(() => makeStyles(c, insets), [c, insets.bottom]);
   const [view, setView] = useState({ kind: "loading" });
+  const [lobby, setLobby] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [confirm, setConfirm] = useState(null); // seçilen yapım (başlatma sayfası)
   const [offerOpen, setOfferOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [storyCard, setStoryCard] = useState(null);
-  const [reduceMotion, setReduceMotion] = useState(false);
   const inviteCache = useRef({});
   const offerShownFor = useRef(null);
+  const offsetRef = useRef(0);
+  const answeredRef = useRef(false);
   const paramMatch = route?.params?.matchId ? String(route.params.matchId) : null;
   const paramInvite = route?.params?.invite ? String(route.params.invite) : null;
-
-  useEffect(() => { AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion).catch(() => {}); }, []);
 
   const showMatch = useCallback((match) => {
     setView({ kind: "match", match });
@@ -61,20 +77,39 @@ export default function RandomDuelScreen({ navigation, route }) {
   const loadLobby = useCallback(async () => {
     try {
       const data = await randomDuelApi.overview(auth.token);
-      setView({ kind: "lobby", data });
+      setLobby(data);
+      setView({ kind: "lobby" });
     } catch (e) {
       setView({ kind: "error", message: e.unavailable ? "Rastgele düello yakında burada." : e.message });
     }
   }, [auth.token]);
 
+  // Sıradaki soru (yarım kalan oyunda aynı soru ve kalan süre döner).
+  const nextQuestion = useCallback(async (match) => {
+    try {
+      const r = await randomDuelApi.next(auth.token, match.id);
+      offsetRef.current = r.serverNow - Date.now();
+      answeredRef.current = false;
+      setView({ kind: "play", match, question: r.question, deadline: r.deadline, score: r.score, opponentScore: r.opponentScore, reveal: null });
+    } catch (e) {
+      if (e.code === "RD_DONE") {
+        const { match: done } = await randomDuelApi.match(auth.token, match.id);
+        showMatch(done);
+      } else {
+        setView({ kind: "error", message: e.message });
+      }
+    }
+  }, [auth.token, showMatch]);
+
   const openMatch = useCallback(async (matchId) => {
     try {
       const { match } = await randomDuelApi.match(auth.token, matchId);
-      showMatch(match);
+      if (match.status === "playing") nextQuestion(match);
+      else showMatch(match);
     } catch (e) {
       setView({ kind: "error", message: e.message });
     }
-  }, [auth.token, showMatch]);
+  }, [auth.token, showMatch, nextQuestion]);
 
   const openInvite = useCallback(async (code) => {
     try {
@@ -106,17 +141,20 @@ export default function RandomDuelScreen({ navigation, route }) {
     });
   }, [subscribe, openMatch, loadLobby]);
 
-  async function start() {
+  async function start(title) {
     if (busy) return;
     setBusy(true);
     setNotice("");
     try {
-      const { match } = await randomDuelApi.start(auth.token);
+      const { match } = await randomDuelApi.start(auth.token, title.titleId);
       hapticSelection();
-      setView({ kind: "play", match, index: 0, answers: [] });
+      setConfirm(null);
+      await nextQuestion(match);
     } catch (e) {
-      if (e.code === "hidden") setView((v) => (v.kind === "lobby" ? { ...v, data: { ...v.data, visible: false } } : v));
+      setConfirm(null);
+      if (e.code === "hidden") setLobby((d) => (d ? { ...d, visible: false } : d));
       setNotice(e.message);
+      if (viewRef.current.kind !== "lobby") await loadLobby();
     } finally {
       setBusy(false);
     }
@@ -127,7 +165,7 @@ export default function RandomDuelScreen({ navigation, route }) {
     setBusy(true);
     try {
       const { match } = await randomDuelApi.inviteStart(auth.token, code);
-      if (match.status === "playing") setView({ kind: "play", match, index: 0, answers: [] });
+      if (match.status === "playing") await nextQuestion(match);
       else showMatch(match);
     } catch (e) {
       setNotice(e.message);
@@ -136,25 +174,23 @@ export default function RandomDuelScreen({ navigation, route }) {
     }
   }
 
-  async function choose(movieId) {
-    if (view.kind !== "play" || busy) return;
-    hapticLight();
-    const answers = [...view.answers];
-    answers[view.index] = movieId;
-    if (view.index < view.match.questions.length - 1) {
-      setView({ ...view, answers, index: view.index + 1 });
-      return;
-    }
-    setView({ ...view, answers });
-    setBusy(true);
+  async function answer(choice) {
+    const v = viewRef.current;
+    if (v.kind !== "play" || answeredRef.current) return;
+    answeredRef.current = true;
+    if (choice != null) hapticLight();
+    setView({ ...v, reveal: { choice, pending: true } });
     try {
-      const { match } = await randomDuelApi.submit(auth.token, view.match.id, answers);
-      hapticSuccess();
-      showMatch(match);
+      const r = await randomDuelApi.answer(auth.token, v.match.id, v.question.index, choice);
+      if (r.correct) hapticSuccess(); else hapticWarning();
+      setView((cur) => (cur.kind === "play" ? { ...cur, score: r.score, opponentScore: r.opponentScore, reveal: { choice: r.choice, correctIndex: r.correctIndex, points: r.points, golden: r.golden, opponent: r.opponent } } : cur));
+      setTimeout(() => {
+        if (r.done && r.match) showMatch(r.match);
+        else nextQuestion(v.match);
+      }, REVEAL_MS);
     } catch (e) {
-      setNotice(e.message || "Seçimlerin gönderilemedi. Son karta tekrar dokun.");
-    } finally {
-      setBusy(false);
+      setNotice(e.message);
+      setTimeout(() => nextQuestion(v.match), REVEAL_MS);
     }
   }
 
@@ -205,15 +241,16 @@ export default function RandomDuelScreen({ navigation, route }) {
   }
 
   function inviteOptions(match) {
+    const title = match.title?.title || "";
     return shareOptions({
       prepare: async () => {
         const url = await inviteLink(match.id);
-        return { message: translateUI("8 kartta \"hangisini seçersin?\" Benimle düello yap, uyumumuz kaç çıkacak?"), url };
+        return { message: translateUI("{0} sorularında {1} puan yaptım. Aynı 8 soruyu sen cevapla, bakalım kim daha iyi biliyor:", { 0: title, 1: match.result?.you ?? 0 }), url };
       },
       card: async () => {
         try {
           const url = await inviteLink(match.id);
-          setStoryCard({ url, picks: (match.pairs || []).map((p) => (p.mine === p.left?.id ? p.left : p.right)), percent: match.result?.percent ?? null });
+          setStoryCard({ url, title: match.title, score: match.result?.you ?? 0, correct: match.result?.correct?.you ?? 0 });
         } catch (e) { setNotice(e.message); }
       },
       cardLabel: translateUI("Hikâye"),
@@ -229,8 +266,14 @@ export default function RandomDuelScreen({ navigation, route }) {
     });
   }
 
-  const header = (right = null) => (
-    <ScreenHeader title={translateUI("Rastgele Düello")} subtitle={translateUI("Tanımadığın biriyle")} onBack={() => navigation.goBack()} right={right} />
+  const toLobby = () => {
+    setView({ kind: "loading" });
+    navigation.setParams({ matchId: undefined, invite: undefined });
+    loadLobby();
+  };
+
+  const header = (right = null, subtitle = translateUI("Tanımadığın biriyle")) => (
+    <ScreenHeader title={translateUI("Rastgele Düello")} subtitle={subtitle} onBack={() => navigation.goBack()} right={right} />
   );
 
   if (view.kind === "loading") {
@@ -245,7 +288,7 @@ export default function RandomDuelScreen({ navigation, route }) {
           <GoldRing icon={Shuffle} size={60} iconSize={26} style={{ marginBottom: 14 }} />
           <Text style={styles.emptyTitle}>{translateUI("Şu an açılamadı")}</Text>
           <Text style={styles.emptyText}>{translateUI(view.message || "Bir şeyler ters gitti.")}</Text>
-          <TouchableOpacity style={styles.secondaryBtn} onPress={() => { setView({ kind: "loading" }); loadLobby(); }}>
+          <TouchableOpacity style={styles.secondaryBtn} onPress={toLobby}>
             <RotateCcw size={15} color={c.text} /><Text style={styles.secondaryBtnText}>{translateUI("Tekrar dene")}</Text>
           </TouchableOpacity>
         </View>
@@ -256,8 +299,8 @@ export default function RandomDuelScreen({ navigation, route }) {
   if (view.kind === "play") {
     return (
       <View style={styles.root}>
-        {header()}
-        <PlayView view={view} styles={styles} c={c} busy={busy} notice={notice} reduceMotion={reduceMotion} onChoose={choose} />
+        {header(null, view.match.title?.title || translateUI("Tanımadığın biriyle"))}
+        <PlayView view={view} styles={styles} c={c} offsetRef={offsetRef} notice={notice} onAnswer={answer} />
       </View>
     );
   }
@@ -271,13 +314,14 @@ export default function RandomDuelScreen({ navigation, route }) {
           <View style={[styles.hero, { alignItems: "center" }]}>
             <GoldWash height={180} />
             <RetryImage source={{ uri: avatarOr(info.inviter?.avatarUrl, 0) }} style={styles.inviteAvatar} />
-            <Text style={styles.heroEyebrow}>{translateUI("DÜELLO DAVETİ")}</Text>
+            <Text style={[styles.heroEyebrow, { textAlign: "center" }]}>{translateUI("DÜELLO DAVETİ · {0}", { 0: String(info.title?.title || "").toLocaleUpperCase("tr-TR") })}</Text>
             <Text style={[styles.heroTitle, { textAlign: "center" }]}>{info.own ? translateUI("Bu senin davet linkin") : translateUI("{0} seni düelloya çağırıyor", { 0: info.inviter?.name || translateUI("Arkadaşın") })}</Text>
             <Text style={[styles.heroSub, { textAlign: "center" }]}>
               {info.own
-                ? translateUI("Linki bir arkadaşına gönder; aynı 8 kartı oynayınca uyumunuz çıkar.")
-                : translateUI("8 kartta \"hangisini seçersin?\" Seçimlerin onun seçimleriyle karşılaştırılır, ortak ve farklı seçimleriniz çıkar.")}
+                ? translateUI("Linki bir arkadaşına gönder; aynı 8 soruyu cevaplayınca kimin daha iyi bildiği çıkar.")
+                : translateUI("{0}, {1} sorularında {2} puan yaptı. Aynı 8 soruyu sen cevapla: soru başına 15 saniye, son soru altın.", { 0: info.inviter?.name || translateUI("Arkadaşın"), 1: info.title?.title || "", 2: info.inviter?.score ?? 0 })}
             </Text>
+            {!info.own && <Text style={[styles.spoilerLine, { textAlign: "center" }]}>{translateUI("Sorular yapımın tamamından gelebilir, finaller dahil.")}</Text>}
           </View>
           {!!notice && <Text style={styles.notice}>{translateUI(notice)}</Text>}
           {!info.own && (
@@ -285,7 +329,7 @@ export default function RandomDuelScreen({ navigation, route }) {
               {busy ? <ActivityIndicator color={SALON.onGold} /> : <><Shuffle size={16} color={SALON.onGold} /><Text style={styles.primaryBtnText}>{translateUI("Düelloyu oyna")}</Text></>}
             </TouchableOpacity>
           )}
-          <TouchableOpacity style={styles.secondaryBtn} onPress={() => navigation.setParams({ invite: undefined, matchId: undefined })}>
+          <TouchableOpacity style={styles.secondaryBtn} onPress={toLobby}>
             <Text style={styles.secondaryBtnText}>{translateUI("Rastgele düelloya geç")}</Text>
           </TouchableOpacity>
         </ScrollView>
@@ -296,6 +340,7 @@ export default function RandomDuelScreen({ navigation, route }) {
   if (view.kind === "match") {
     const m = view.match;
     const canModerate = m.hasOpponent && !m.blocked;
+    const again = m.title ? () => start({ titleId: m.title.id }) : toLobby;
     return (
       <View style={styles.root}>
         {header(canModerate ? (
@@ -304,9 +349,9 @@ export default function RandomDuelScreen({ navigation, route }) {
           </TouchableOpacity>
         ) : null)}
         {m.status === "waiting"
-          ? <WaitingView m={m} styles={styles} c={c} notice={notice} options={inviteOptions(m)} onAgain={start} onLobby={() => { setView({ kind: "loading" }); navigation.setParams({ matchId: undefined }); loadLobby(); }} busy={busy} />
-          : <ResultView m={m} styles={styles} c={c} busy={busy} notice={notice} reduceMotion={reduceMotion} options={inviteOptions(m)}
-              onRequest={() => chat(true)} onOpenOffer={() => setOfferOpen(true)} onChat={() => goChat(m)} onAgain={start} />}
+          ? <WaitingView m={m} styles={styles} c={c} notice={notice} options={inviteOptions(m)} onLobby={toLobby} />
+          : <ResultView m={m} styles={styles} c={c} busy={busy} notice={notice} options={inviteOptions(m)}
+              onRequest={() => chat(true)} onOpenOffer={() => setOfferOpen(true)} onChat={() => goChat(m)} onAgain={again} onLobby={toLobby} />}
 
         {offerOpen && m.chat.state === "requested_by_them" && (
           <RandomDuelOfferSheet match={m} busy={busy} onAccept={() => chat(true)} onDecline={() => chat(false)}
@@ -328,15 +373,15 @@ export default function RandomDuelScreen({ navigation, route }) {
         {storyCard && (
           <ShareCardModal onClose={() => setStoryCard(null)} shareMessage={translateUI("Benimle düello yap: {0}", { 0: storyCard.url })} shareUrl={storyCard.url}
             previewHeight={RD_CARD_HEIGHT} instagramStory={{ link: storyCard.url }}>
-            <RandomDuelShareCard picks={storyCard.picks} percent={storyCard.percent} />
+            <RandomDuelShareCard title={storyCard.title} score={storyCard.score} correct={storyCard.correct} />
           </ShareCardModal>
         )}
       </View>
     );
   }
 
-  // ---- lobi ----
-  const data = view.data;
+  // ---- lobi: yapım seçimi ----
+  const data = lobby || { titles: [], matches: [] };
   return (
     <View style={styles.root}>
       {header()}
@@ -345,17 +390,33 @@ export default function RandomDuelScreen({ navigation, route }) {
           <GoldWash height={180} />
           <GoldRing icon={Shuffle} style={{ marginBottom: 14 }} />
           <Text style={styles.heroEyebrow}>{translateUI("EŞZAMANSIZ · TANIMADIĞIN BİRİYLE")}</Text>
-          <Text style={styles.heroTitle}>{translateUI("Hangisini seçersin?")}</Text>
-          <Text style={styles.heroSub}>{translateUI("8 kartta iki yapımdan birini seç. Seçimlerin, aynı kartları daha önce oynamış gerçek bir kullanıcının seçimleriyle karşılaştırılır; sonuç anında gelir.")}</Text>
-          <View style={styles.ruleRow}><Lock size={13} color={c.accent} /><Text style={styles.ruleText}>{translateUI("İkiniz de kabul edene kadar adın ve profilin gizli kalır.")}</Text></View>
+          <Text style={styles.heroTitle}>{translateUI("Bir yapım seç, yarış")}</Text>
+          <Text style={styles.heroSub}>{translateUI("Seçtiğin yapımda daha önce yarışmış gerçek bir oyuncunun yarışına karşı aynı 8 soruyu cevaplarsın. Aynı anda çevrimiçi olmanız gerekmez, sonuç hemen gelir.")}</Text>
+          <View style={styles.ruleRow}>
+            <Rule styles={styles} value="8" label={translateUI("SORU")} />
+            <Rule styles={styles} value="15" label={translateUI("SANİYE")} />
+            <Rule styles={styles} value="2x" label={translateUI("ALTIN SORU")} />
+          </View>
+          <View style={styles.ruleLine}><Lock size={13} color={c.accent} /><Text style={styles.ruleText}>{translateUI("İkiniz de kabul edene kadar adın ve profilin gizli kalır.")}</Text></View>
         </View>
 
         {!!notice && <Text style={styles.notice}>{translateUI(notice)}</Text>}
 
-        {data.visible === false ? (
+        {!!data.unfinished && (
+          <TouchableOpacity style={[styles.row, styles.rowHot]} onPress={() => { setView({ kind: "loading" }); openMatch(data.unfinished); }} accessibilityRole="button">
+            <View style={styles.anonAvatar}><Clock3 size={18} color={c.accent} /></View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowTitle}>{translateUI("Yarım kalan düellon var")}</Text>
+              <Text style={styles.rowSub}>{translateUI("Kaldığın sorudan devam et")}</Text>
+            </View>
+            <ChevronRight size={17} color={c.accent} />
+          </TouchableOpacity>
+        )}
+
+        {data.visible === false && (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>{translateUI("Rakip havuzu sana kapalı")}</Text>
-            <Text style={styles.cardSub}>{translateUI("Rastgele düello oynamak için seçimlerinin başka oyunculara anonim rakip olmasına izin vermelisin. İstediğin zaman Ayarlar'dan kapatabilirsin.")}</Text>
+            <Text style={styles.cardSub}>{translateUI("Rastgele düello için yarışlarının başka oyunculara anonim rakip olmasına izin vermelisin. İstediğin zaman Ayarlar'dan kapatabilirsin.")}</Text>
             <TouchableOpacity style={styles.primaryBtn} disabled={busy} onPress={async () => {
               setBusy(true);
               try { await randomDuelApi.setVisible(auth.token, true); setNotice(""); await loadLobby(); } catch (e) { setNotice(e.message); }
@@ -364,46 +425,64 @@ export default function RandomDuelScreen({ navigation, route }) {
               <Check size={16} color={SALON.onGold} /><Text style={styles.primaryBtnText}>{translateUI("Havuza katıl")}</Text>
             </TouchableOpacity>
           </View>
-        ) : (
-          <TouchableOpacity style={styles.primaryBtn} onPress={start} disabled={busy} accessibilityRole="button">
-            {busy ? <ActivityIndicator color={SALON.onGold} /> : <><Shuffle size={16} color={SALON.onGold} /><Text style={styles.primaryBtnText}>{translateUI("Rastgele düello başlat")}</Text></>}
-          </TouchableOpacity>
         )}
-        {data.today && <Text style={styles.foot}>{translateUI("Bugün {0}/{1}", { 0: data.today.played, 1: data.today.limit })}</Text>}
 
-        <Text style={styles.sectionLabel}>{translateUI("SON DÜELLOLARIN")}</Text>
-        {data.matches.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <Hourglass size={20} color={c.dim} />
-            <Text style={styles.emptyText}>{translateUI("Henüz rastgele düello oynamadın. İlk kartları sen aç; biri aynı kartları oynayınca sonucunuz gelir.")}</Text>
-          </View>
-        ) : data.matches.map((m) => (
-          <TouchableOpacity key={m.id} style={[styles.row, m.chat.state === "requested_by_them" && styles.rowHot]} onPress={() => { setView({ kind: "loading" }); openMatch(m.id); }} activeOpacity={0.82}>
-            {m.other.anonymous
-              ? <View style={styles.anonAvatar}><UserRound size={18} color={c.dim} /></View>
-              : <RetryImage source={{ uri: avatarOr(m.other.avatarUrl, m.other.id) }} style={styles.avatar} />}
+        {data.matches?.length > 0 && <>
+          <Text style={styles.sectionLabel}>{translateUI("SON DÜELLOLARIN")}</Text>
+          {data.matches.slice(0, 5).map((m) => (
+            <TouchableOpacity key={m.id} style={[styles.row, m.chat.state === "requested_by_them" && styles.rowHot]} onPress={() => { setView({ kind: "loading" }); openMatch(m.id); }} activeOpacity={0.82}>
+              {m.other.anonymous
+                ? <View style={styles.anonAvatar}><UserRound size={18} color={c.dim} /></View>
+                : <RetryImage source={{ uri: avatarOr(m.other.avatarUrl, m.other.id) }} style={styles.avatar} />}
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.rowTitle} numberOfLines={1}>{m.title?.title || ""}</Text>
+                <Text style={styles.rowSub} numberOfLines={1}>{rowStatus(m)}</Text>
+              </View>
+              {m.result?.them != null ? <Text style={[styles.pill, m.result.outcome !== "win" && styles.pillDim]}>{`${m.result.you}–${m.result.them}`}</Text> : <ChevronRight size={17} color={c.dim} />}
+            </TouchableOpacity>
+          ))}
+        </>}
+
+        <View style={styles.sectionRow}>
+          <Text style={[styles.sectionLabel, { marginTop: 0, marginBottom: 0 }]}>{translateUI("YAPIM SEÇ")}</Text>
+          {!!data.today && <Text style={styles.sectionMeta}>{translateUI("BUGÜN {0}/{1}", { 0: data.today.played, 1: data.today.limit })}</Text>}
+        </View>
+        <Text style={styles.pickHint}>{translateUI("Rakibi hazır olan yapımlar en üstte. Rakip yoksa ilk sen oynarsın; biri seninle yarışınca sonuç bildirimle gelir.")}</Text>
+        {(data.titles || []).length === 0 ? (
+          <View style={styles.emptyCard}><Ticket size={20} color={c.dim} /><Text style={styles.emptyText}>{translateUI("Şu an soru havuzu hazır yapım yok.")}</Text></View>
+        ) : data.titles.map((t) => (
+          <TouchableOpacity key={t.titleId} style={styles.ticket} onPress={() => setConfirm(t)} activeOpacity={0.85} disabled={data.visible === false} accessibilityRole="button" accessibilityLabel={t.title}>
+            {t.poster ? <Image source={{ uri: t.poster }} style={styles.ticketPoster} /> : <View style={[styles.ticketPoster, styles.center]}><Ticket size={18} color={c.dim} /></View>}
+            <View style={styles.ticketPerf} />
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.rowTitle} numberOfLines={1}>{m.other.anonymous ? translateUI("Bir Pellix kullanıcısı") : m.other.name}</Text>
-              <Text style={styles.rowSub} numberOfLines={1}>{rowStatus(m)}</Text>
+              <Text style={styles.ticketKind}>{translateUI(kindLabel(t))}{t.liked ? <Text style={{ color: c.accent }}>{"  ·  "}{translateUI("BEĞENDİN")}</Text> : null}</Text>
+              <Text style={styles.ticketTitle} numberOfLines={2}>{t.title}</Text>
+              <Text style={[styles.rivalTag, t.rivals > 0 && { color: c.accent }]}>
+                {t.rivals > 0 ? translateUI(t.rivals === 1 ? "1 RAKİP HAZIR" : "{0} RAKİP HAZIR", { 0: t.rivals }) : translateUI("İLK SEN OYNA")}
+              </Text>
             </View>
-            {m.result ? <Text style={styles.pill}>{`%${m.result.percent}`}</Text> : <ChevronRight size={17} color={c.dim} />}
+            <ChevronRight size={17} color={t.rivals > 0 ? c.accent : c.dim} />
           </TouchableOpacity>
         ))}
       </ScrollView>
+      {confirm && <StartSheet title={confirm} styles={styles} c={c} busy={busy} onStart={() => start(confirm)} onClose={() => setConfirm(null)} />}
     </View>
   );
 }
 
+function Rule({ styles, value, label }) {
+  return <View style={styles.rule}><Text style={styles.ruleValue}>{value}</Text><Text style={styles.ruleLabel}>{label}</Text></View>;
+}
+
 function rowStatus(m) {
-  if (m.status === "waiting") return translateUI("Rakip bekleniyor · sonuç bildirimle gelecek");
-  if (m.mode === "invite") return translateUI("Arkadaş daveti");
+  if (m.status === "waiting") return translateUI("Rakip bekleniyor · {0} puan", { 0: m.result?.you ?? 0 });
+  const verdict = m.result?.outcome === "win" ? translateUI("Kazandın") : m.result?.outcome === "loss" ? translateUI("Kaybettin") : translateUI("Berabere");
+  if (m.mode === "invite") return translateUI("{0} · arkadaş daveti", { 0: verdict });
   switch (m.chat.state) {
-    case "requested_by_them": return translateUI("Seninle sohbet etmek istiyor");
-    case "requested_by_me": return translateUI("Sohbet isteğin gönderildi");
-    case "open": return translateUI("Sohbet açık");
-    case "closed": return translateUI("Sohbet açılmadı");
-    case "expired": return translateUI("Sohbet isteğinin süresi doldu");
-    default: return translateUI("Sonuç hazır");
+    case "requested_by_them": return translateUI("{0} · seninle sohbet etmek istiyor", { 0: verdict });
+    case "requested_by_me": return translateUI("{0} · sohbet isteğin gönderildi", { 0: verdict });
+    case "open": return translateUI("{0} · sohbet açık", { 0: verdict });
+    default: return verdict;
   }
 }
 
@@ -412,115 +491,165 @@ function hoursLeft(expiresAt) {
   return Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 3_600_000));
 }
 
-// ---- oyun: 8 kart ----
-function PlayView({ view, styles, c, busy, notice, reduceMotion, onChoose }) {
-  const q = view.match.questions[view.index];
-  const total = view.match.questions.length;
-  const enter = useRef(new Animated.Value(0)).current;
-  const [picked, setPicked] = useState(null);
-  const pickScale = useRef(new Animated.Value(1)).current;
-
+// ---- başlatma sayfası: yapım, rakip durumu, spoiler uyarısı ----
+function StartSheet({ title, styles, c, busy, onStart, onClose }) {
+  const lift = useRef(new Animated.Value(24)).current;
   useEffect(() => {
-    setPicked(null);
-    pickScale.setValue(1);
-    if (reduceMotion) { enter.setValue(1); return; }
-    enter.setValue(0);
-    Animated.timing(enter, { toValue: 1, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
-  }, [view.index, reduceMotion, enter, pickScale]);
-
-  function press(movie) {
-    if (busy || picked) return;
-    setPicked(movie.id);
-    if (reduceMotion) { onChoose(movie.id); return; }
-    Animated.sequence([
-      Animated.timing(pickScale, { toValue: 1.05, duration: 120, easing: Easing.out(Easing.quad), useNativeDriver: true }),
-      Animated.timing(pickScale, { toValue: 1, duration: 120, easing: Easing.in(Easing.quad), useNativeDriver: true }),
-    ]).start(() => onChoose(movie.id));
-  }
-
-  if (!q) return null;
-  const slide = enter.interpolate({ inputRange: [0, 1], outputRange: [18, 0] });
-  const card = (movie) => {
-    const isPicked = picked === movie.id;
-    const dimmed = picked && !isPicked;
-    return (
-      <Animated.View style={{ flex: 1, opacity: dimmed ? 0.35 : 1, transform: [{ scale: isPicked ? pickScale : 1 }] }}>
-        <TouchableOpacity style={[styles.choice, isPicked && styles.choicePicked]} onPress={() => press(movie)} activeOpacity={0.9} disabled={busy || !!picked}
-          accessibilityRole="button" accessibilityLabel={movie.title}>
-          {movie.poster ? <Image source={{ uri: movie.poster }} style={styles.choicePoster} /> : <View style={styles.choicePoster} />}
-          <Text style={styles.choiceTitle} numberOfLines={2}>{movie.title}</Text>
-          <Text style={styles.choiceMeta}>{[movie.year, movie.type ? translateUI(movie.type) : null].filter(Boolean).join(" · ")}</Text>
-        </TouchableOpacity>
-      </Animated.View>
-    );
-  };
-
+    AccessibilityInfo.isReduceMotionEnabled().then((reduce) => {
+      if (reduce) lift.setValue(0);
+      else Animated.spring(lift, { toValue: 0, useNativeDriver: true, damping: 14, stiffness: 170 }).start();
+    }).catch(() => lift.setValue(0));
+  }, [lift]);
   return (
-    <ScrollView contentContainerStyle={styles.playContent} showsVerticalScrollIndicator={false}>
-      {!view.match.hasOpponent && view.index === 0 && (
-        <View style={styles.banner}>
-          <Hourglass size={14} color={c.accent} />
-          <Text style={styles.bannerText}>{translateUI("Bu kartlarda şu an rakip yok. Oynarsan seçimlerin havuza girer; biri aynı kartları oynayınca sonucu bildirim olarak alırsın.")}</Text>
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <TouchableWithoutFeedback onPress={onClose}>
+        <View style={styles.overlay}>
+          <TouchableWithoutFeedback onPress={() => {}}>
+            <DismissableSheet onClose={onClose} style={styles.startSheet}>
+              <GoldWash height={150} />
+              <Animated.View style={{ alignItems: "center", transform: [{ translateY: lift }] }}>
+                {title.poster ? <Image source={{ uri: title.poster }} style={styles.startPoster} /> : <View style={[styles.startPoster, styles.center]}><Ticket size={26} color={c.dim} /></View>}
+                <Text style={[styles.heroEyebrow, { textAlign: "center" }]}>{translateUI(kindLabel(title))}</Text>
+                <Text style={[styles.heroTitle, { textAlign: "center", fontSize: 30 }]}>{title.title}</Text>
+                <View style={[styles.rivalBox, title.rivals > 0 ? styles.rivalBoxHot : null]}>
+                  {title.rivals > 0 ? <Trophy size={15} color={c.accent} /> : <Hourglass size={15} color={c.dim} />}
+                  <Text style={styles.rivalBoxText}>
+                    {title.rivals > 0
+                      ? translateUI("Bu yapımda seni bekleyen bir rakip var. Sonuç son soruda gelir.")
+                      : translateUI("Bu yapımda henüz rakip yok. İlk sen oyna; biri seninle yarışınca sonuç bildirimle gelir.")}
+                  </Text>
+                </View>
+                <Text style={styles.spoilerLine}>{translateUI("Spoiler uyarısı: sorular yapımın tamamından gelebilir, finaller ve son sahneler dahil.")}</Text>
+              </Animated.View>
+              <TouchableOpacity style={[styles.primaryBtn, { alignSelf: "stretch" }]} onPress={onStart} disabled={busy} accessibilityRole="button">
+                {busy ? <ActivityIndicator color={SALON.onGold} /> : <><Shuffle size={16} color={SALON.onGold} /><Text style={styles.primaryBtnText}>{translateUI("Başla")}</Text></>}
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.secondaryBtn, { alignSelf: "stretch" }]} onPress={onClose} disabled={busy}>
+                <Text style={styles.secondaryBtnText}>{translateUI("Vazgeç")}</Text>
+              </TouchableOpacity>
+            </DismissableSheet>
+          </TouchableWithoutFeedback>
         </View>
-      )}
-      {view.match.mode === "invite" && view.index === 0 && (
-        <View style={styles.banner}>
-          <Send size={14} color={c.accent} />
-          <Text style={styles.bannerText}>{translateUI("Seçimlerin {0} ile karşılaştırılacak.", { 0: view.match.other?.name || translateUI("arkadaşın") })}</Text>
+      </TouchableWithoutFeedback>
+    </Modal>
+  );
+}
+
+// ---- oyun: süreli soru, cevap sonrası rakibin o sorudaki sonucu ----
+function PlayView({ view, styles, c, offsetRef, notice, onAnswer }) {
+  const q = view.question;
+  const reveal = view.reveal;
+  const done = reveal && !reveal.pending;
+  const hasOpp = view.match.hasOpponent;
+  const [left, setLeft] = useState(15);
+  const enter = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const remain = Math.max(0, view.deadline - (Date.now() + offsetRef.current));
+    setLeft(Math.ceil(remain / 1000));
+    const tick = setInterval(() => setLeft(Math.max(0, Math.ceil((view.deadline - (Date.now() + offsetRef.current)) / 1000))), 250);
+    const end = setTimeout(() => onAnswer(null), remain + 150);
+    enter.setValue(0);
+    Animated.timing(enter, { toValue: 1, duration: 240, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+    return () => { clearInterval(tick); clearTimeout(end); };
+  }, [q.index]);
+  useEffect(() => { if (reveal) setLeft(0); }, [!!reveal]);
+  const opp = done ? reveal.opponent : null;
+  const slide = enter.interpolate({ inputRange: [0, 1], outputRange: [14, 0] });
+  return (
+    <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <View style={styles.qHead}>
+        <Text style={styles.qNumber}>{`${q.number} / ${q.total}`}</Text>
+        <Text style={styles.seconds}>{reveal ? " " : left}</Text>
+        <View style={{ width: 120, alignItems: "flex-end" }}>
+          <Text style={styles.qScore}>{translateUI("Sen {0}", { 0: view.score })}</Text>
+          {hasOpp && <Text style={styles.qOpp}>{translateUI("Rakip {0}", { 0: view.opponentScore ?? 0 })}</Text>}
         </View>
-      )}
-      <Text style={styles.progress}>{translateUI("{0} / {1}", { 0: view.index + 1, 1: total })}</Text>
-      <View style={styles.progressTrack}>
-        {view.match.questions.map((_, i) => <View key={i} style={[styles.progressDot, i < view.index && styles.progressDone, i === view.index && styles.progressNow]} />)}
       </View>
+      <Fitil deadline={reveal ? null : view.deadline} total={QUESTION_MS} offsetRef={offsetRef} c={c} />
       <Animated.View style={{ opacity: enter, transform: [{ translateY: slide }] }}>
-        <Text style={styles.question}>{translateUI("Hangisini seçersin?")}</Text>
-        <Text style={styles.questionSub}>{translateUI("İlk içinden geleni seç. Doğru ya da yanlış yok.")}</Text>
-        <View style={styles.choiceRow}>
-          {card(q.left)}
-          <View style={styles.vs} pointerEvents="none"><Text style={styles.vsText}>{translateUI("VS")}</Text></View>
-          {card(q.right)}
-        </View>
+        <Text style={styles.qTag} numberOfLines={1}>{translateUI(LEVEL_LABEL[q.level] || "")} · {q.title}</Text>
+        {!!q.golden && <View style={{ marginTop: 10 }}><GoldenBanner c={c} /></View>}
+        <Text style={styles.qText}>{q.text}</Text>
+        {q.options.map((o, i) => {
+          const isMine = reveal?.choice === i;
+          const isRight = done && reveal.correctIndex === i;
+          const isWrongMine = done && isMine && !isRight;
+          const oppHere = done && opp && opp.choice === i;
+          return (
+            <TouchableOpacity
+              key={i}
+              style={[styles.option, isMine && !done && styles.optionMine, isRight && styles.optionRight, isWrongMine && styles.optionWrong, reveal && !isMine && !isRight && !oppHere && { opacity: 0.55 }]}
+              disabled={!!reveal}
+              onPress={() => onAnswer(i)}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel={o}
+            >
+              <View style={[styles.letter, isMine && !done && { backgroundColor: c.accent }, isRight && { backgroundColor: c.accent2 }, isWrongMine && { backgroundColor: c.danger }]}>
+                {isRight ? <Check size={13} color="#fff" /> : isWrongMine ? <X size={13} color="#fff" /> : <Text style={[styles.letterText, isMine && { color: SALON.onGold }]}>{LETTERS[i]}</Text>}
+              </View>
+              <Text style={styles.optionText}>{o}</Text>
+              {oppHere && <View style={styles.oppTag}><Text style={styles.oppTagText}>{translateUI("RAKİP")}</Text></View>}
+            </TouchableOpacity>
+          );
+        })}
       </Animated.View>
-      {busy && <ActivityIndicator style={{ marginTop: 18 }} color={c.accent} />}
-      {!!notice && <Text style={styles.playError}>{translateUI(notice)}</Text>}
+      <View accessibilityLiveRegion="polite">
+        {done && (
+          <Text style={[styles.status, { color: reveal.points ? c.accent : c.dim }]}>
+            {reveal.points ? pointsLine(reveal.points, { golden: reveal.golden }) : reveal.choice == null ? translateUI("Süre doldu") : translateUI("Bu soru olmadı")}
+          </Text>
+        )}
+        {done && hasOpp && (
+          <Text style={styles.oppLine}>
+            {!opp ? "" : opp.correct
+              ? translateUI("Rakip: doğru · {0} · +{1}", { 0: seconds(opp.ms), 1: opp.points })
+              : opp.choice == null ? translateUI("Rakip: süre doldu") : translateUI("Rakip: yanlış")}
+          </Text>
+        )}
+      </View>
+      {!!notice && <Text style={styles.notice}>{translateUI(notice)}</Text>}
     </ScrollView>
   );
 }
 
 // ---- sonuç ----
-function ResultView({ m, styles, c, busy, notice, reduceMotion, options, onRequest, onOpenOffer, onChat, onAgain }) {
-  const pct = m.result?.percent ?? 0;
-  const [shown, setShown] = useState(reduceMotion ? pct : 0);
-  const count = useRef(new Animated.Value(0)).current;
-  const same = (m.pairs || []).filter((p) => p.same);
-  const diff = (m.pairs || []).filter((p) => p.same === false);
-  const rows = useRef((m.pairs || []).map(() => new Animated.Value(reduceMotion ? 1 : 0))).current;
-
+function ResultView({ m, styles, c, busy, notice, options, onRequest, onOpenOffer, onChat, onAgain, onLobby }) {
+  const r = m.result || {};
+  const reduce = useRef(false);
+  const pop = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    if (reduceMotion) { setShown(pct); return undefined; }
-    const id = count.addListener(({ value }) => setShown(Math.round(value)));
-    Animated.timing(count, { toValue: pct, duration: 900, easing: Easing.out(Easing.cubic), useNativeDriver: false }).start();
-    Animated.stagger(70, rows.map((v) => Animated.timing(v, { toValue: 1, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: true }))).start();
-    return () => count.removeListener(id);
-  }, [pct, reduceMotion, count, rows]);
-
-  const verdict = pct >= 75 ? "Aynı rafın insanlarısınız" : pct >= 50 ? "Çoğu kartta buluştunuz" : pct >= 25 ? "Birkaç kartta buluştunuz" : "Bambaşka seçimler";
+    AccessibilityInfo.isReduceMotionEnabled().then((v) => {
+      reduce.current = v;
+      if (v) pop.setValue(1);
+      else Animated.spring(pop, { toValue: 1, useNativeDriver: true, damping: 11, stiffness: 160 }).start();
+    }).catch(() => pop.setValue(1));
+  }, [pop]);
+  const scale = pop.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] });
+  const verdict = r.outcome === "win" ? "Kazandın" : r.outcome === "loss" ? "Kaybettin" : "Berabere";
   const left = hoursLeft(m.chat.expiresAt);
-  const fade = (i) => (rows[i] ? { opacity: rows[i], transform: [{ translateY: rows[i].interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }] } : null);
-  const otherLabel = m.other.anonymous ? translateUI("Bir Pellix kullanıcısı") : m.other.name;
-
+  const otherLabel = m.other.anonymous ? translateUI("RAKİP") : String(m.other.name || "").toLocaleUpperCase("tr-TR");
   return (
     <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
       <View style={[styles.hero, { alignItems: "center" }]}>
         <GoldWash height={190} />
-        <Text style={styles.heroEyebrow}>{translateUI("UYUM")}</Text>
-        <Text style={styles.resultPercent} accessibilityLabel={translateUI("%{0} uyum", { 0: pct })}>{`%${shown}`}</Text>
-        <Text style={styles.resultLine}>{translateUI("{0} kartın {1} tanesinde aynı seçim", { 0: m.result?.total ?? 8, 1: m.result?.agreements ?? 0 })}</Text>
-        <Text style={styles.resultVerdict}>{translateUI(verdict)}</Text>
+        <Text style={[styles.heroEyebrow, { textAlign: "center" }]}>{translateUI("RASTGELE DÜELLO · {0}", { 0: String(m.title?.title || "").toLocaleUpperCase("tr-TR") })}</Text>
+        <Animated.Text style={[styles.verdict, r.outcome === "loss" && { color: c.text }, { transform: [{ scale }] }]}>{translateUI(verdict)}</Animated.Text>
+        <View style={styles.scoreRow} accessible accessibilityLabel={translateUI("Sen {0}, rakip {1}", { 0: r.you, 1: r.them })}>
+          <View style={styles.scoreCol}>
+            <Text style={[styles.scoreBig, r.outcome !== "loss" && { color: c.accent }]}>{r.you}</Text>
+            <Text style={styles.scoreWho}>{translateUI("SEN")}</Text>
+          </View>
+          <Text style={styles.scoreDash}>–</Text>
+          <View style={styles.scoreCol}>
+            <Text style={[styles.scoreBig, r.outcome === "loss" && { color: c.accent }]}>{r.them}</Text>
+            <Text style={styles.scoreWho}>{otherLabel}</Text>
+          </View>
+        </View>
+        <Text style={styles.resultLine}>{translateUI("8 sorudan {0} doğru · rakip {1}", { 0: r.correct?.you ?? 0, 1: r.correct?.them ?? 0 })}</Text>
         <View style={styles.otherChip}>
           {m.other.anonymous ? <Lock size={12} color={c.dim} /> : <RetryImage source={{ uri: avatarOr(m.other.avatarUrl, m.other.id) }} style={styles.otherAvatar} />}
-          <Text style={styles.otherText}>{otherLabel}</Text>
+          <Text style={styles.otherText}>{m.other.anonymous ? translateUI("Bir Pellix kullanıcısı") : m.other.name}</Text>
         </View>
       </View>
 
@@ -558,87 +687,71 @@ function ResultView({ m, styles, c, busy, notice, reduceMotion, options, onReque
         </View>
       )}
 
-      {same.length > 0 && <Text style={styles.sectionLabel}>{translateUI("ORTAK SEÇİMLER · {0}", { 0: same.length })}</Text>}
-      {same.map((p) => {
-        const movie = p.mine === p.left.id ? p.left : p.right;
-        return (
-          <Animated.View key={`s${p.index}`} style={[styles.pairRow, fade(p.index)]}>
-            <Poster movie={movie} styles={styles} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.pairTitle} numberOfLines={2}>{movie.title}</Text>
-              <Text style={styles.pairSub}>{translateUI("İkiniz de seçtiniz")}</Text>
-            </View>
-            <Check size={16} color={c.accent} />
-          </Animated.View>
-        );
-      })}
-
-      {diff.length > 0 && <Text style={styles.sectionLabel}>{translateUI("FARKLI SEÇİMLER · {0}", { 0: diff.length })}</Text>}
-      {diff.map((p) => {
-        const mine = p.mine === p.left.id ? p.left : p.right;
-        const theirs = p.theirs === p.left.id ? p.left : p.right;
-        return (
-          <Animated.View key={`d${p.index}`} style={[styles.diffRow, fade(p.index)]}>
-            <View style={styles.diffSide}>
-              <Poster movie={mine} styles={styles} />
-              <Text style={styles.diffWho}>{translateUI("SEN")}</Text>
-              <Text style={styles.diffTitle} numberOfLines={2}>{mine.title}</Text>
-            </View>
-            <Text style={styles.diffVs}>{translateUI("VS")}</Text>
-            <View style={styles.diffSide}>
-              <Poster movie={theirs} styles={styles} />
-              <Text style={styles.diffWho}>{m.other.anonymous ? translateUI("RAKİP") : String(m.other.name || "").toLocaleUpperCase("tr-TR")}</Text>
-              <Text style={styles.diffTitle} numberOfLines={2}>{theirs.title}</Text>
-            </View>
-          </Animated.View>
-        );
-      })}
+      <Rounds rounds={m.rounds} styles={styles} c={c} otherLabel={otherLabel} />
 
       <ShareFan style={styles.inviteBtn} options={options} accessibilityLabel={translateUI("Arkadaşını düelloya davet et")}>
         <Send size={15} color={c.text} /><Text style={styles.secondaryBtnText}>{translateUI("Arkadaşını düelloya davet et")}</Text>
       </ShareFan>
       <TouchableOpacity style={styles.secondaryBtn} onPress={onAgain} disabled={busy}>
-        <Shuffle size={15} color={c.text} /><Text style={styles.secondaryBtnText}>{translateUI("Yeni rastgele düello")}</Text>
+        <Shuffle size={15} color={c.text} /><Text style={styles.secondaryBtnText}>{translateUI("Aynı yapımda yeni rakip")}</Text>
       </TouchableOpacity>
+      <TouchableOpacity style={styles.linkBtn} onPress={onLobby}><Text style={styles.linkText}>{translateUI("Başka yapım seç")}</Text></TouchableOpacity>
     </ScrollView>
   );
 }
 
+// Soru soru: sorunun metni, senin ve rakibin sonucu (rakip yoksa yalnızca senin).
+function Rounds({ rounds, styles, c, otherLabel }) {
+  if (!rounds?.length) return null;
+  const mark = (a, who) => (
+    <View style={styles.markCol}>
+      <Text style={styles.markWho}>{who}</Text>
+      {a == null ? <Text style={styles.markDim}>–</Text>
+        : a.correct ? <View style={styles.markRow}><Check size={13} color={c.accent2} /><Text style={styles.markPts}>{`+${a.points}`}</Text></View>
+          : <View style={styles.markRow}><X size={13} color={c.danger} /><Text style={styles.markDim}>{a.choice == null ? translateUI("süre") : "0"}</Text></View>}
+    </View>
+  );
+  return <>
+    <Text style={styles.sectionLabel}>{translateUI("SORU SORU")}</Text>
+    {rounds.map((q) => (
+      <View key={q.index} style={[styles.roundRow, q.golden && styles.roundGolden]}>
+        <Text style={styles.roundNo}>{q.index + 1}</Text>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          {q.golden && <Text style={styles.roundTag}>{translateUI("ALTIN SORU · 2X")}</Text>}
+          <Text style={styles.roundText} numberOfLines={2}>{q.text}</Text>
+          <Text style={styles.roundAnswer} numberOfLines={1}>{translateUI("Doğru: {0}", { 0: q.options?.[q.correctIndex] ?? "" })}</Text>
+        </View>
+        {mark(q.you, translateUI("SEN"))}
+        {q.them !== null && q.them !== undefined && mark(q.them, otherLabel)}
+      </View>
+    ))}
+  </>;
+}
+
 // ---- havuz boş: boş durum ----
-function WaitingView({ m, styles, c, notice, options, onAgain, onLobby, busy }) {
-  const picks = (m.pairs || []).map((p) => (p.mine === p.left.id ? p.left : p.right));
+function WaitingView({ m, styles, c, notice, options, onLobby }) {
   return (
     <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
       <View style={[styles.hero, { alignItems: "center" }]}>
         <GoldWash height={180} />
         <GoldRing icon={Hourglass} size={60} iconSize={26} style={{ marginBottom: 14 }} />
-        <Text style={styles.heroEyebrow}>{translateUI("SEÇİMLERİN KAYDEDİLDİ")}</Text>
-        <Text style={[styles.heroTitle, { textAlign: "center" }]}>{translateUI("Rakip havuzu şimdilik boş")}</Text>
-        <Text style={[styles.heroSub, { textAlign: "center" }]}>{translateUI("Bu kartları senden önce oynayan olmadı. Biri aynı kartları oynayıp seninle eşleştiğinde uyumunuzu bildirim olarak alacaksın.")}</Text>
+        <Text style={[styles.heroEyebrow, { textAlign: "center" }]}>{translateUI("YARIŞIN KAYDEDİLDİ · {0}", { 0: String(m.title?.title || "").toLocaleUpperCase("tr-TR") })}</Text>
+        <Text style={[styles.heroTitle, { textAlign: "center" }]}>{translateUI("Bu yapımda henüz rakip yok")}</Text>
+        <Text style={styles.waitScore}>{m.result?.you ?? 0}</Text>
+        <Text style={styles.resultLine}>{translateUI("PUAN · 8 SORUDAN {0} DOĞRU", { 0: m.result?.correct?.you ?? 0 })}</Text>
+        <Text style={[styles.heroSub, { textAlign: "center" }]}>{translateUI("Bu soruları senden önce yarışan olmadı. Biri aynı yapımı seçip seninle yarıştığında kim kazandı, bildirim olarak gelecek.")}</Text>
       </View>
       {!!notice && <Text style={styles.notice}>{translateUI(notice)}</Text>}
-      {picks.length > 0 && <>
-        <Text style={styles.sectionLabel}>{translateUI("SENİN SEÇİMLERİN")}</Text>
-        <View style={styles.pickGrid}>
-          {picks.map((movie, i) => <Poster key={`${movie.id}-${i}`} movie={movie} styles={styles} big />)}
-        </View>
-      </>}
       <ShareFan style={styles.primaryBtn} options={options} accessibilityLabel={translateUI("Arkadaşını düelloya davet et")}>
         <Send size={16} color={SALON.onGold} /><Text style={styles.primaryBtnText}>{translateUI("Arkadaşını düelloya davet et")}</Text>
       </ShareFan>
-      <Text style={styles.foot}>{translateUI("Davet linkini açan arkadaşın aynı 8 kartı oynar, sonuç ikinize de gelir.")}</Text>
-      <TouchableOpacity style={styles.secondaryBtn} onPress={onAgain} disabled={busy}>
-        <Shuffle size={15} color={c.text} /><Text style={styles.secondaryBtnText}>{translateUI("Başka kartlarla dene")}</Text>
+      <Text style={styles.foot}>{translateUI("Davet linkini açan arkadaşın aynı 8 soruyu cevaplar, sonuç ikinize de gelir.")}</Text>
+      <TouchableOpacity style={styles.secondaryBtn} onPress={onLobby}>
+        <Shuffle size={15} color={c.text} /><Text style={styles.secondaryBtnText}>{translateUI("Rakibi hazır bir yapım seç")}</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={styles.linkBtn} onPress={onLobby}><Text style={styles.linkText}>{translateUI("Son düellolarına dön")}</Text></TouchableOpacity>
+      <Rounds rounds={m.rounds} styles={styles} c={c} otherLabel="" />
     </ScrollView>
   );
-}
-
-function Poster({ movie, styles, big }) {
-  return movie?.poster
-    ? <Image source={{ uri: movie.poster }} style={big ? styles.posterBig : styles.posterSmall} />
-    : <View style={[big ? styles.posterBig : styles.posterSmall, styles.posterEmpty]} />;
 }
 
 function ActionSheet({ items, onClose, styles, c }) {
@@ -676,10 +789,15 @@ function makeStyles(c, insets) {
     heroEyebrow: { color: c.accent, fontFamily: FONTS.monoMedium, fontSize: 9.5, letterSpacing: 1.3 },
     heroTitle: { color: c.text, fontFamily: FONTS.marquee, fontSize: 32, lineHeight: 35, marginTop: 4 },
     heroSub: { color: c.dim, fontSize: 12.5, lineHeight: 18, marginTop: 6 },
-    ruleRow: { flexDirection: "row", alignItems: "center", gap: 7, marginTop: 12 },
+    ruleRow: { flexDirection: "row", gap: 8, marginTop: 16 },
+    rule: { flex: 1, backgroundColor: c.bg, borderRadius: 12, borderWidth: 1, borderColor: c.border, paddingVertical: 10, alignItems: "center" },
+    ruleValue: { color: c.text, fontFamily: FONTS.marquee, fontSize: 24 },
+    ruleLabel: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 8.5, letterSpacing: 1 },
+    ruleLine: { flexDirection: "row", alignItems: "center", gap: 7, marginTop: 12 },
     ruleText: { flex: 1, color: c.text, opacity: 0.85, fontSize: 11.5, lineHeight: 16 },
     inviteAvatar: { width: 84, height: 84, borderRadius: 42, borderWidth: 2, borderColor: c.accent, marginBottom: 12, backgroundColor: c.surface2 },
     notice: { color: c.accent, fontSize: 11.5, lineHeight: 16, textAlign: "center", marginTop: 12 },
+    spoilerLine: { color: c.dim, fontSize: 11, lineHeight: 16, marginTop: 10, textAlign: "center" },
     primaryBtn: { minHeight: 48, marginTop: 14, borderRadius: 14, backgroundColor: c.accent, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7, paddingHorizontal: 14 },
     primaryBtnText: { color: SALON.onGold, fontSize: 13, fontWeight: "900" },
     secondaryBtn: { minHeight: 46, marginTop: 10, borderRadius: 14, backgroundColor: c.surface2, borderWidth: 1, borderColor: c.border, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7, paddingHorizontal: 14 },
@@ -689,6 +807,9 @@ function makeStyles(c, insets) {
     linkText: { color: c.dim, fontSize: 12, fontWeight: "700" },
     foot: { color: c.dim, fontSize: 10.5, textAlign: "center", marginTop: 8, lineHeight: 15 },
     sectionLabel: { color: c.dim, fontSize: 9.5, fontWeight: "900", letterSpacing: 1, marginTop: 22, marginBottom: 9 },
+    sectionRow: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", marginTop: 22, marginBottom: 4 },
+    sectionMeta: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 9.5, letterSpacing: 0.8 },
+    pickHint: { color: c.dim, fontSize: 11.5, lineHeight: 16, marginBottom: 10 },
     card: { marginTop: 14, borderRadius: 16, padding: 16, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
     cardTitle: { color: c.text, fontSize: 14, fontWeight: "900" },
     cardSub: { color: c.dim, fontSize: 12, lineHeight: 17, marginTop: 5 },
@@ -696,51 +817,66 @@ function makeStyles(c, insets) {
     emptyCard: { alignItems: "center", gap: 8, backgroundColor: c.surface, borderRadius: 18, borderWidth: 1, borderColor: c.border, padding: 22 },
     emptyTitle: { color: c.text, fontSize: 18, fontWeight: "900", textAlign: "center" },
     emptyText: { color: c.dim, fontSize: 12, lineHeight: 18, textAlign: "center", marginTop: 4 },
-    row: { flexDirection: "row", alignItems: "center", gap: 11, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderRadius: 16, padding: 11, marginBottom: 8 },
-    rowHot: { borderColor: c.accent },
+    row: { flexDirection: "row", alignItems: "center", gap: 11, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderRadius: 16, padding: 11, marginBottom: 8, marginTop: 2 },
+    rowHot: { borderColor: c.accent, marginTop: 12 },
     avatar: { width: 42, height: 42, borderRadius: 21, backgroundColor: c.surface2 },
     anonAvatar: { width: 42, height: 42, borderRadius: 21, backgroundColor: c.surface2, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: c.border },
     rowTitle: { color: c.text, fontSize: 13.5, fontWeight: "800" },
     rowSub: { color: c.dim, fontSize: 10.5, marginTop: 2 },
-    pill: { color: SALON.onGold, fontSize: 11, fontWeight: "900", backgroundColor: c.accent, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, overflow: "hidden" },
-    playContent: { padding: 18, paddingBottom: safeBottom },
-    banner: { flexDirection: "row", alignItems: "flex-start", gap: 8, borderRadius: 12, padding: 11, marginBottom: 14, backgroundColor: SALON.goldTint, borderWidth: 1, borderColor: SALON.goldLine },
-    bannerText: { flex: 1, color: c.text, fontSize: 11.5, lineHeight: 16 },
-    progress: { color: c.accent, fontFamily: FONTS.monoMedium, fontSize: 10.5, letterSpacing: 0.8, textAlign: "center" },
-    progressTrack: { flexDirection: "row", gap: 5, justifyContent: "center", marginTop: 8 },
-    progressDot: { width: 22, height: 5, borderRadius: 999, backgroundColor: c.surface2 },
-    progressDone: { backgroundColor: c.accent, opacity: 0.55 },
-    progressNow: { backgroundColor: c.accent },
-    question: { color: c.text, fontFamily: FONTS.marquee, fontSize: 30, textAlign: "center", marginTop: 24 },
-    questionSub: { color: c.dim, fontSize: 11.5, textAlign: "center", lineHeight: 17, marginTop: 3 },
-    choiceRow: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 22 },
-    choice: { backgroundColor: c.surface, borderRadius: 18, borderWidth: 1, borderColor: c.border, overflow: "hidden", paddingBottom: 10 },
-    choicePicked: { borderColor: c.accent, borderWidth: 2 },
-    choicePoster: { width: "100%", aspectRatio: 2 / 3, backgroundColor: c.surface2 },
-    choiceTitle: { color: c.text, fontSize: 12.5, fontWeight: "800", paddingHorizontal: 9, marginTop: 8 },
-    choiceMeta: { color: c.dim, fontSize: 9.5, paddingHorizontal: 9, marginTop: 2 },
-    vs: { position: "absolute", zIndex: 5, left: "50%", marginLeft: -19, width: 38, height: 38, borderRadius: 999, backgroundColor: c.accent, alignItems: "center", justifyContent: "center", borderWidth: 3, borderColor: c.bg },
-    vsText: { color: SALON.onGold, fontFamily: FONTS.marquee, fontSize: 14 },
-    playError: { color: c.danger, fontSize: 11, textAlign: "center", lineHeight: 16, marginTop: 14 },
-    resultPercent: { color: c.accent, fontFamily: FONTS.marquee, fontSize: 84, lineHeight: 88, marginTop: 2 },
-    resultLine: { color: c.text, fontFamily: FONTS.monoMedium, fontSize: 10.5, letterSpacing: 0.6, marginTop: -2 },
-    resultVerdict: { color: c.dim, fontSize: 12.5, marginTop: 6 },
+    pill: { color: SALON.onGold, fontFamily: FONTS.monoMedium, fontSize: 11, backgroundColor: c.accent, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, overflow: "hidden" },
+    pillDim: { color: c.text, backgroundColor: c.surface2 },
+    ticket: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderRadius: 14, padding: 10, marginBottom: 9, overflow: "hidden" },
+    ticketPoster: { width: 46, height: 68, borderRadius: 8, backgroundColor: c.surface2 },
+    ticketPerf: { width: 0, height: 60, borderLeftWidth: 1.5, borderStyle: "dashed", borderColor: c.border },
+    ticketKind: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 8.5, letterSpacing: 1, marginBottom: 3 },
+    ticketTitle: { color: c.text, fontSize: 14, fontWeight: "800" },
+    rivalTag: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 9, letterSpacing: 0.8, marginTop: 5 },
+    overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.55)", justifyContent: "flex-end" },
+    startSheet: { backgroundColor: c.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, borderWidth: 1, borderColor: SALON.goldLine, paddingHorizontal: 20, paddingTop: 16, paddingBottom: safeBottom, overflow: "hidden" },
+    startPoster: { width: 92, height: 136, borderRadius: 12, backgroundColor: c.surface2, marginBottom: 12, borderWidth: 1, borderColor: SALON.goldLine },
+    rivalBox: { flexDirection: "row", alignItems: "flex-start", gap: 8, alignSelf: "stretch", borderRadius: 12, padding: 11, marginTop: 14, backgroundColor: c.bg, borderWidth: 1, borderColor: c.border },
+    rivalBoxHot: { backgroundColor: SALON.goldTint, borderColor: SALON.goldLine },
+    rivalBoxText: { flex: 1, color: c.text, fontSize: 12, lineHeight: 17 },
+    qHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 6 },
+    qNumber: { color: c.accent, fontFamily: FONTS.monoMedium, fontSize: 11, letterSpacing: 1, width: 120 },
+    seconds: { color: c.text, fontFamily: FONTS.marquee, fontSize: 26, minWidth: 34, textAlign: "center" },
+    qScore: { color: c.text, fontFamily: FONTS.marquee, fontSize: 18 },
+    qOpp: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 10, letterSpacing: 0.6 },
+    qTag: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 9.5, letterSpacing: 1, marginTop: 14 },
+    qText: { color: c.text, fontSize: 19, fontWeight: "800", lineHeight: 26, marginTop: 10, marginBottom: 16 },
+    option: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 56, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, marginBottom: 9 },
+    optionMine: { borderColor: c.accent, backgroundColor: SALON.goldTint },
+    optionRight: { borderColor: c.accent2, backgroundColor: `${c.accent2}1f` },
+    optionWrong: { borderColor: c.danger, backgroundColor: `${c.danger}14` },
+    letter: { width: 28, height: 28, borderRadius: 8, backgroundColor: c.surface2, alignItems: "center", justifyContent: "center" },
+    letterText: { color: c.text, fontFamily: FONTS.monoMedium, fontSize: 12 },
+    optionText: { flex: 1, color: c.text, fontSize: 14, fontWeight: "700", lineHeight: 19 },
+    oppTag: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3, borderWidth: 1, borderColor: c.dim },
+    oppTagText: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 8.5, letterSpacing: 0.8 },
+    status: { color: c.dim, fontSize: 12.5, textAlign: "center", marginTop: 8, fontWeight: "800" },
+    oppLine: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 11, textAlign: "center", marginTop: 6, letterSpacing: 0.3 },
+    verdict: { color: c.accent, fontFamily: FONTS.marquee, fontSize: 46, lineHeight: 50, marginTop: 6 },
+    scoreRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 14, marginTop: 6 },
+    scoreCol: { alignItems: "center", minWidth: 96 },
+    scoreBig: { color: c.text, fontFamily: FONTS.marquee, fontSize: 52, lineHeight: 56 },
+    scoreWho: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 9, letterSpacing: 1.2 },
+    scoreDash: { color: c.dim, fontFamily: FONTS.marquee, fontSize: 34 },
+    resultLine: { color: c.text, fontFamily: FONTS.monoMedium, fontSize: 10.5, letterSpacing: 0.6, marginTop: 8, textAlign: "center" },
+    waitScore: { color: c.accent, fontFamily: FONTS.marquee, fontSize: 64, lineHeight: 68, marginTop: 6 },
     otherChip: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 12, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6, borderWidth: 1, borderColor: c.border, backgroundColor: c.bg },
     otherAvatar: { width: 18, height: 18, borderRadius: 9 },
     otherText: { color: c.text, fontSize: 11.5, fontWeight: "800" },
-    pairRow: { flexDirection: "row", alignItems: "center", gap: 11, backgroundColor: c.surface, borderRadius: 14, borderWidth: 1, borderColor: c.border, padding: 9, marginBottom: 7 },
-    pairTitle: { color: c.text, fontSize: 12.5, fontWeight: "800" },
-    pairSub: { color: c.dim, fontSize: 10.5, marginTop: 2 },
-    diffRow: { flexDirection: "row", alignItems: "flex-start", backgroundColor: c.surface, borderRadius: 14, borderWidth: 1, borderColor: c.border, padding: 10, marginBottom: 7 },
-    diffSide: { flex: 1, alignItems: "center" },
-    diffWho: { color: c.accent, fontFamily: FONTS.monoMedium, fontSize: 8.5, letterSpacing: 1, marginTop: 6 },
-    diffTitle: { color: c.text, fontSize: 11.5, fontWeight: "800", textAlign: "center", marginTop: 2 },
-    diffVs: { color: c.dim, fontFamily: FONTS.marquee, fontSize: 15, alignSelf: "center", paddingHorizontal: 6 },
-    posterSmall: { width: 44, height: 66, borderRadius: 7, backgroundColor: c.surface2 },
-    posterBig: { width: 72, height: 108, borderRadius: 9, backgroundColor: c.surface2 },
-    posterEmpty: { borderWidth: 1, borderColor: c.border },
-    pickGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "center" },
-    overlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" },
+    roundRow: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: c.surface, borderRadius: 14, borderWidth: 1, borderColor: c.border, padding: 10, marginBottom: 7 },
+    roundGolden: { borderColor: SALON.goldLine },
+    roundNo: { width: 20, color: c.dim, fontFamily: FONTS.marquee, fontSize: 18, textAlign: "center" },
+    roundTag: { color: c.accent, fontFamily: FONTS.monoMedium, fontSize: 8, letterSpacing: 0.8, marginBottom: 2 },
+    roundText: { color: c.text, fontSize: 12, fontWeight: "700", lineHeight: 16 },
+    roundAnswer: { color: c.dim, fontSize: 10.5, marginTop: 3 },
+    markCol: { alignItems: "center", minWidth: 46 },
+    markWho: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 7.5, letterSpacing: 0.8, marginBottom: 3 },
+    markRow: { flexDirection: "row", alignItems: "center", gap: 3 },
+    markPts: { color: c.text, fontFamily: FONTS.monoMedium, fontSize: 10.5 },
+    markDim: { color: c.dim, fontFamily: FONTS.monoMedium, fontSize: 10.5 },
     actionSheet: { backgroundColor: c.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingHorizontal: 18, paddingTop: 14, paddingBottom: safeBottom },
     actionRow: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 50, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
     actionText: { color: c.text, fontSize: 14, fontWeight: "800" },
