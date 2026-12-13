@@ -17,6 +17,7 @@ import { avatarOr } from "../utils/avatar";
 import RetryImage from "../components/RetryImage";
 import ShareCardModal from "../components/ShareCardModal";
 import ShareFan, { shareOptions } from "../components/salon/ShareFan";
+import DuelHall from "../components/duel/DuelHall";
 
 // Oyun linkleri: open.pellix.app/u/oyun/<oyun> — önizlemede oyunun kartı, dokununca uygulamada oyun açılıyor.
 const playUrl = (slug) => `https://open.pellix.app/u/oyun/${slug}`;
@@ -127,6 +128,64 @@ export default function PellixPlayScreen({ navigation, route }) {
     return navigation.addListener("focus", load);
   }, [navigation]);
 
+  // Günün düellosu: bugün oynandı mı, kaç puan? Gişedeki satırın rozeti için.
+  const [dailyRun, setDailyRun] = useState(undefined);
+  useEffect(() => {
+    if (!duelOpen) return undefined;
+    const load = () => duelApi.daily(auth.token)
+      .then((d) => setDailyRun(d?.available ? (d.run || null) : undefined))
+      .catch(() => setDailyRun(undefined));
+    load();
+    return navigation.addListener("focus", load);
+  }, [navigation, auth.token, duelOpen]);
+
+  // Bütün düellolar tek kartta (Gişe): kapalıyken özet, dokununca dört seçenek.
+  const duelOptions = [];
+  if (duelOpen) duelOptions.push({
+    key: "quiz_duel",
+    icon: Swords,
+    eyebrow: translateUI("ARKADAŞINLA · AYNI ANDA"),
+    title: translateUI("Film & Dizi Düellosu"),
+    sub: translateUI("Birer yapım seçin, aynı soruları aynı anda cevaplayın."),
+    badge: duelMeta.premium ? translateUI("PREMIUM · SINIRSIZ") : translateUI("BUGÜN {0} HAKKIN VAR", { 0: duelMeta.remaining ?? 0 }),
+    onPress: () => navigation.navigate("QuizDuel"),
+  });
+  if (randomDuel) duelOptions.push({
+    key: "random_duel",
+    icon: Shuffle,
+    eyebrow: translateUI("TANIMADIĞIN BİRİYLE · SONUÇ ANINDA"),
+    title: translateUI("Rastgele Düello"),
+    sub: translateUI("Bir yapım seç, o yapımda yarışmış biriyle aynı 8 soruda kapış."),
+    badge: randomDuel.pendingOffers > 0 ? translateUI("{0} SOHBET İSTEĞİ", { 0: randomDuel.pendingOffers }) : randomDuel.unfinished ? translateUI("YARIM KALAN DÜELLON VAR") : null,
+    hot: randomDuel.pendingOffers > 0 || !!randomDuel.unfinished,
+    onPress: () => navigation.navigate("RandomDuel"),
+  });
+  if (duelOpen) duelOptions.push({
+    key: "group_duel",
+    icon: Users,
+    eyebrow: translateUI("3-6 KİŞİ · AYNI SALONDA"),
+    title: translateUI("Grup Düellosu"),
+    sub: translateUI("Arkadaşlarını salona çağır, herkes bir yapım seçsin."),
+    onPress: () => navigation.navigate("QuizGroup"),
+  });
+  if (duelOpen) duelOptions.push({
+    key: "daily_duel",
+    icon: CalendarDays,
+    eyebrow: translateUI("HERKESE AYNI · GÜNDE BİR"),
+    title: translateUI("Günün Düellosu"),
+    sub: translateUI("Bugünün 8 sorusu: 8 farklı yapım, son soru altın."),
+    badge: dailyRun === undefined ? null
+      : dailyRun?.finished ? translateUI("BUGÜN {0} PUAN", { 0: dailyRun.score ?? 0 })
+      : dailyRun ? translateUI("YARIM KALDI · DEVAM ET")
+      : translateUI("BUGÜNÜN SORULARI HAZIR"),
+    hot: !!dailyRun && !dailyRun.finished,
+    onPress: () => navigation.navigate("QuizDaily"),
+  });
+  const duelSummary = randomDuel?.pendingOffers > 0 ? { text: translateUI("{0} SOHBET İSTEĞİ", { 0: randomDuel.pendingOffers }), hot: true }
+    : randomDuel?.unfinished ? { text: translateUI("YARIM KALAN DÜELLON VAR"), hot: true }
+    : dailyRun === null ? { text: translateUI("BUGÜNÜN SORULARI HAZIR"), hot: false }
+    : { text: translateUI("{0} OYUN", { 0: duelOptions.length }), hot: false };
+
   return (
     <View style={styles.root}>
       <View style={styles.header}>
@@ -170,49 +229,15 @@ export default function PellixPlayScreen({ navigation, route }) {
             onPress={() => navigation.navigate("DailyPosterPuzzle")}
           />
 
-          {duelOpen && <>
-            <Text style={styles.sectionLabel}>{translateUI("CANLI")}</Text>
-            <PlayCard
-              styles={styles}
+          {duelOptions.length > 0 && <>
+            <Text style={styles.sectionLabel}>{translateUI("DÜELLO")}</Text>
+            <DuelHall
               c={c}
-              icon={CalendarDays}
-              eyebrow={translateUI("HERKESE AYNI · GÜNDE BİR")}
-              title={translateUI("Günün Düellosu")}
-              sub={translateUI("Bugünün 8 sorusu: 8 farklı yapım, kolaydan zora, son soru altın. Arkadaşların arasında kaçıncısın?")}
-              onPress={() => navigation.navigate("QuizDaily")}
-            />
-            <PlayCard
-              styles={styles}
-              c={c}
-              icon={Swords}
-              eyebrow={translateUI("ARKADAŞINLA · AYNI ANDA")}
-              title={translateUI("Film & Dizi Düellosu")}
-              badge={duelMeta.premium ? translateUI("PREMIUM · SINIRSIZ") : translateUI("BUGÜN {0} HAKKIN VAR", { 0: duelMeta.remaining ?? 0 })}
-              sub={translateUI("Birer film ya da dizi seçin, aynı soruları aynı anda cevaplayın. Doğru ve hızlı olan kazanır.")}
-              onPress={() => navigation.navigate("QuizDuel")}
-            />
-            <PlayCard
-              styles={styles}
-              c={c}
-              icon={Users}
-              eyebrow={translateUI("3-6 KİŞİ · AYNI SALONDA")}
-              title={translateUI("Grup Düellosu")}
-              sub={translateUI("Arkadaşlarını salona çağır, herkes bir yapım seçsin. 8 soru, tek sıralama, kürsüye kim çıkacak?")}
-              onPress={() => navigation.navigate("QuizGroup")}
-            />
-          </>}
-
-          {!!randomDuel && <>
-            <Text style={styles.sectionLabel}>{translateUI("TANIMADIKLARLA")}</Text>
-            <PlayCard
-              styles={styles}
-              c={c}
-              icon={Shuffle}
-              eyebrow={translateUI("TANIMADIĞIN BİRİYLE · SONUÇ ANINDA")}
-              title={translateUI("Rastgele Düello")}
-              badge={randomDuel.pendingOffers > 0 ? translateUI("{0} SOHBET İSTEĞİ", { 0: randomDuel.pendingOffers }) : randomDuel.unfinished ? translateUI("YARIM KALAN DÜELLON VAR") : translateUI("BİR YAPIM SEÇ · 8 SORU")}
-              sub={translateUI("Bir dizi ya da film seç, o yapımda yarışmış biriyle aynı 8 soruda kapış. İkiniz de isterseniz sohbet açılır.")}
-              onPress={() => navigation.navigate("RandomDuel")}
+              eyebrow={translateUI("{0} OYUN · BİLGİ YARIŞI", { 0: duelOptions.length })}
+              title={translateUI("Düellolar")}
+              sub={translateUI("Arkadaşınla, grupla, tanımadığın biriyle ya da herkesle aynı sorularda.")}
+              summary={duelSummary}
+              options={duelOptions}
             />
           </>}
 
